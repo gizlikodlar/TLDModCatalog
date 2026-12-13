@@ -1,10 +1,10 @@
-﻿# gizlikodlar Collection
+# gizlikodlar Collection
 
 A public collection of The Long Dark mods for TLD Mod Manager. It lists stable releases of Bear Claw Knife & Moose Hide Wrap, Selecting Bad, Smart Fire Starting, and Smart Radial Menu. Each mod is distributed by its own GitHub repository.
 
 ## Add this catalog
 
-Open **Mods → Browse Mods → Catalog Source → Add Custom Catalog**. If **gizlikodlar Collection** is already listed, select it there.
+Open **Mods â†’ Browse Mods â†’ Catalog Source â†’ Add Custom Catalog**. If **gizlikodlar Collection** is already listed, select it there.
 
 Use this [raw catalog URL](https://raw.githubusercontent.com/gizlikodlar/TLDModCatalog/main/catalog.json):
 
@@ -55,6 +55,20 @@ Publisher-supplied compatibility information is displayed separately from the co
 
 ## Version refresh
 
-The [refresh workflow](.github/workflows/refresh.yml) runs every two hours. To run it immediately, open **Actions → Refresh stable catalog versions → Run workflow**. It also accepts a `stable-release` repository dispatch when an authorized publisher integration is configured.
+The [refresh workflow](.github/workflows/refresh.yml) runs every two hours. To run it immediately, open **Actions â†’ Refresh stable catalog versions â†’ Run workflow**. It also accepts a `stable-release` repository dispatch when an authorized publisher integration is configured.
 
 The workflow considers stable releases with the exact asset name and a published SHA-256 digest. It skips drafts and pre-releases and preserves the current catalog if a check fails. It never assigns a tested game version automatically. A withdrawn release needs a manual catalog correction if its version is still listed.
+
+## Extended Community Catalog
+
+The Extended Community Catalog mirrors every record from the [tldmods.net details feed](https://tldmods.net/api.json?details) and includes the [upstream compatibility policy](https://raw.githubusercontent.com/TLD-Mods/ModLists/master/SiteData.json). Its raw address after publication will be:
+
+```text
+https://raw.githubusercontent.com/gizlikodlar/TLDModCatalog/main/extended-community.json
+```
+
+The envelope uses schema version 1. The `community` array retains the original upstream records, `policy` supplies the upstream game version and compatibility overrides, `repositories` records stable repository tags, and `releaseMetadata` records the newest stable release matched to each package. The upstream version remains in the original community record. Packages remain listed when that evidence is unavailable or when the manager cannot install them. Display and compatibility data come from tldmods.net. The game does not use the mirror's release evidence in place of package verification.
+
+The [Extended refresh workflow](.github/workflows/refresh-extended.yml) checks for new records and changed versions every two hours. A failed upstream fetch leaves the current snapshot intact. The workflow reads the 25 most recent release records once per GitHub repository during each refresh. Stable releases are matched by the package filename and tag family. A repository tag alone is insufficient to identify a package in a shared repository. A failed release lookup leaves the upstream entry intact and can reuse evidence for the same upstream version and download URL. GitHub metadata requests run in the workflow. Browsing the mirror uses a single raw JSON request on a cache miss.
+
+Community Catalog remains the default and primary source for routine update checks. When Extended Community Catalog is selected, Refresh can compare a repository-bound DLL with the snapshot's stable package version when the asset name, mod identity and SHA-256 evidence agree. Other rows still use the existing check path. GitHub and community versions are displayed separately. A community compatibility label applies to the version listed by the community. Transfers still require the manager's normal remote release, asset and file verification.
