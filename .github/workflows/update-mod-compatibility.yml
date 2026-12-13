@@ -1,0 +1,53 @@
+name: Update Mod Compatibility
+on:
+  workflow_dispatch:
+    inputs:
+      mod:
+        type: choice
+        required: true
+        options: [BearClawKnifeMooseHideWrap, SelectingBad, SmartFireStarting, SmartRadialMenu]
+      version:
+        description: Tested mod version
+        required: true
+        type: string
+      game:
+        description: TLD version
+        required: true
+        type: string
+      loader:
+        description: MelonLoader version
+        required: true
+        type: string
+      status:
+        type: choice
+        required: true
+        options: [Working, Not Working, Not Tested]
+permissions:
+  contents: write
+concurrency:
+  group: refresh-catalog
+  cancel-in-progress: false
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Update publisher compatibility
+        env:
+          MOD: ${{ inputs.mod }}
+          VERSION: ${{ inputs.version }}
+          GAME: ${{ inputs.game }}
+          LOADER: ${{ inputs.loader }}
+          STATUS: ${{ inputs.status }}
+        run: python3 tools/update_compatibility.py -- "$MOD" "$VERSION" "$GAME" "$LOADER" "$STATUS"
+      - name: Commit changes
+        run: |
+          git diff --quiet -- catalog.json && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- catalog.json
+          git commit -m 'Update publisher compatibility'
+          git push origin HEAD:main

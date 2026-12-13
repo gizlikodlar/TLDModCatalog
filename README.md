@@ -72,3 +72,12 @@ The envelope uses schema version 1. The `community` array retains the original u
 The [Extended refresh workflow](.github/workflows/refresh-extended.yml) checks for new records and changed versions every two hours. A failed upstream fetch leaves the current snapshot intact. The workflow reads the 25 most recent release records once per GitHub repository during each refresh. Stable releases are matched by the package filename and tag family. A repository tag alone is insufficient to identify a package in a shared repository. A failed release lookup leaves the upstream entry intact and can reuse evidence for the same upstream version and download URL. GitHub metadata requests run in the workflow. Browsing the mirror uses a single raw JSON request on a cache miss.
 
 Community Catalog remains the default and primary source for routine update checks. When Extended Community Catalog is selected, Refresh can compare a repository-bound DLL with the snapshot's stable package version when the asset name, mod identity and SHA-256 evidence agree. Other rows still use the existing check path. GitHub and community versions are displayed separately. A community compatibility label applies to the version listed by the community. Transfers still require the manager's normal remote release, asset and file verification.
+## Recording publisher compatibility
+
+Run **Actions → Update Mod Compatibility** on the default branch. Select a mod
+and enter the tested mod, TLD and MelonLoader versions, then choose the result.
+The workflow records the result in `compatibilityHistory` and updates the
+current compatibility fields when the test matches the listed release.
+Release synchronization preserves these records. Compatibility for a new
+release requires its own test result. This workflow covers the publisher's
+collection.
