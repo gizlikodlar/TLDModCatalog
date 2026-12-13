@@ -1,0 +1,26 @@
+name: Refresh Extended Community Catalog
+on:
+  schedule:
+    - cron: '37 */2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: refresh-extended-community
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refresh upstream catalog and release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/refresh_extended.py
+      - name: Publish updated snapshot
+        run: |
+          git diff --quiet -- extended-community.json && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- extended-community.json
+          git commit -m 'Refresh Extended Community Catalog'
+          git push
