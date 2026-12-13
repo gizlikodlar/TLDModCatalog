@@ -12,7 +12,9 @@
                      "dependencies":  [
 
                                       ],
-                     "testedGame":  "2.61"
+                     "testedGame":  "2.61",
+                     "testedVersion":  "0.9.30",
+                     "testedLoader":  "0.7.2"
                  },
                  {
                      "name":  "Selecting Bad",
@@ -25,7 +27,9 @@
                      "dependencies":  [
 
                                       ],
-                     "testedGame":  ""
+                     "testedGame":  "2.61",
+                     "testedVersion":  "1.1.0",
+                     "testedLoader":  "0.7.2"
                  },
                  {
                      "name":  "Smart Fire Starting",
@@ -38,7 +42,9 @@
                      "dependencies":  [
 
                                       ],
-                     "testedGame":  "2.61"
+                     "testedGame":  "2.61",
+                     "testedVersion":  "1.1.2",
+                     "testedLoader":  "0.7.2"
                  },
                  {
                      "name":  "Smart Radial Menu",
@@ -51,7 +57,9 @@
                      "dependencies":  [
 
                                       ],
-                     "testedGame":  ""
+                     "testedGame":  "2.61",
+                     "testedVersion":  "1.0.2",
+                     "testedLoader":  "0.7.2"
                  }
              ]
 }
