@@ -1,65 +1,66 @@
 {
-    "schemaVersion":  1,
-    "mods":  [
-                 {
-                     "name":  "Bear Claw Knife \u0026 Moose Hide Wrap",
-                     "author":  "gizlikodlar",
-                     "repository":  "https://github.com/gizlikodlar/BearClawKnifeMooseHideWrap",
-                     "asset":  "BearClawKnifeMooseHideWrap.dll",
-                     "version":  "0.9.30",
-                     "description":  "Craft bear-claw tools and a moose-hide hood.",
-                     "category":  "Crafting",
-                     "dependencies":  [
-
-                                      ],
-                     "testedGame":  "2.61",
-                     "testedVersion":  "0.9.30",
-                     "testedLoader":  "0.7.2"
-                 },
-                 {
-                     "name":  "Selecting Bad",
-                     "author":  "gizlikodlar",
-                     "repository":  "https://github.com/gizlikodlar/SelectingBad",
-                     "asset":  "SelectingBad.dll",
-                     "version":  "1.1.0",
-                     "description":  "Customize which options appear in supported game selection screens.",
-                     "category":  "Quality of Life",
-                     "dependencies":  [
-
-                                      ],
-                     "testedGame":  "2.61",
-                     "testedVersion":  "1.1.0",
-                     "testedLoader":  "0.7.2"
-                 },
-                 {
-                     "name":  "Smart Fire Starting",
-                     "author":  "gizlikodlar",
-                     "repository":  "https://github.com/gizlikodlar/SmartFireStarting",
-                     "asset":  "SmartFireStarting.dll",
-                     "version":  "1.1.2",
-                     "description":  "Choose preferred materials when opening the fire-starting panel.",
-                     "category":  "Quality of Life",
-                     "dependencies":  [
-
-                                      ],
-                     "testedGame":  "2.61",
-                     "testedVersion":  "1.1.2",
-                     "testedLoader":  "0.7.2"
-                 },
-                 {
-                     "name":  "Smart Radial Menu",
-                     "author":  "gizlikodlar",
-                     "repository":  "https://github.com/gizlikodlar/SmartRadialMenu",
-                     "asset":  "SmartRadialMenu.dll",
-                     "version":  "1.0.2",
-                     "description":  "Customize the radial menu and access items from it.",
-                     "category":  "Quality of Life",
-                     "dependencies":  [
-
-                                      ],
-                     "testedGame":  "2.61",
-                     "testedVersion":  "1.0.2",
-                     "testedLoader":  "0.7.2"
-                 }
-             ]
+  "schemaVersion": 1,
+  "mods": [
+    {
+      "name": "Bear Claw Knife & Moose Hide Wrap",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/BearClawKnifeMooseHideWrap",
+      "asset": "BearClawKnifeMooseHideWrap.dll",
+      "version": "0.9.30",
+      "description": "Craft bear-claw tools and a moose-hide hood.",
+      "category": "Crafting",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "0.9.30",
+      "testedLoader": "0.7.2"
+    },
+    {
+      "name": "Selecting Bad",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/SelectingBad",
+      "asset": "SelectingBad.dll",
+      "version": "1.1.0",
+      "description": "Customize which options appear in supported game selection screens.",
+      "category": "Quality of Life",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "1.1.0",
+      "testedLoader": "0.7.2"
+    },
+    {
+      "name": "Smart Fire Starting",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/SmartFireStarting",
+      "asset": "SmartFireStarting.dll",
+      "version": "1.1.2",
+      "description": "Choose preferred materials when opening the fire-starting panel.",
+      "category": "Quality of Life",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "1.1.2",
+      "testedLoader": "0.7.2",
+      "compatibilityHistory": [
+        {
+          "version": "1.1.2",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Working"
+        }
+      ],
+      "testedStatus": "Working"
+    },
+    {
+      "name": "Smart Radial Menu",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/SmartRadialMenu",
+      "asset": "SmartRadialMenu.dll",
+      "version": "1.0.2",
+      "description": "Customize the radial menu and access items from it.",
+      "category": "Quality of Life",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "1.0.2",
+      "testedLoader": "0.7.2"
+    }
+  ]
 }
