@@ -67,7 +67,7 @@
       "author": "gizlikodlar",
       "repository": "https://github.com/gizlikodlar/TLDModManager",
       "asset": "TldModManager.dll",
-      "version": "1.3.1",
+      "version": "1.3.2",
       "description": "Browse and manage mods in The Long Dark. Updates through its verified self-update channel.",
       "category": "Utilities",
       "dependencies": [],
