@@ -1,6 +1,6 @@
 # gizlikodlar Collection
 
-A public collection of The Long Dark mods for TLD Mod Manager. It lists stable releases of Bear Claw Knife & Moose Hide Wrap, Selecting Bad, Smart Fire Starting, and Smart Radial Menu. Each mod is distributed by its own GitHub repository.
+A public collection of The Long Dark mods for TLD Mod Manager. It lists stable releases of Bear Claw Knife & Moose Hide Wrap, Selecting Bad, Smart Fire Starting, Smart Radial Menu, and [TLD Mod Manager](https://github.com/gizlikodlar/TLDModManager). Each mod is distributed by its own GitHub repository. TLD Mod Manager appears as Installed in the collection and updates through its verified self-update channel.
 
 ## Add this catalog
 
