@@ -72,7 +72,7 @@
       "category": "Utilities",
       "dependencies": [],
       "testedGame": "2.61",
-      "testedVersion": "1.3.1",
+      "testedVersion": "1.3.2",
       "testedLoader": "0.7.2",
       "testedStatus": "Working",
       "compatibilityHistory": [
@@ -90,6 +90,12 @@
         },
         {
           "version": "1.3.1",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Working"
+        },
+        {
+          "version": "1.3.2",
           "game": "2.61",
           "loader": "0.7.2",
           "status": "Working"
