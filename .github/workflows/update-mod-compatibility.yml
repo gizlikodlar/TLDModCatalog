@@ -5,7 +5,7 @@ on:
       mod:
         type: choice
         required: true
-        options: [BearClawKnifeMooseHideWrap, SelectingBad, SmartFireStarting, SmartRadialMenu]
+        options: [BearClawKnifeMooseHideWrap, SelectingBad, SmartFireStarting, SmartRadialMenu, TLDModManager]
       version:
         description: Tested mod version
         required: true

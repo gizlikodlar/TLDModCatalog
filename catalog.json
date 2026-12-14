@@ -61,6 +61,28 @@
       "testedGame": "2.61",
       "testedVersion": "1.0.2",
       "testedLoader": "0.7.2"
+    },
+    {
+      "name": "TLD Mod Manager",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/TLDModManager",
+      "asset": "TldModManager.dll",
+      "version": "1.2.1",
+      "description": "Browse and manage mods in The Long Dark. Updates through its verified self-update channel.",
+      "category": "Utilities",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "1.2.1",
+      "testedLoader": "0.7.2",
+      "testedStatus": "Working",
+      "compatibilityHistory": [
+        {
+          "version": "1.2.1",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Working"
+        }
+      ]
     }
   ]
 }
