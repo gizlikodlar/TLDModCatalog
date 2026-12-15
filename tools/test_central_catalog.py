@@ -1,0 +1,277 @@
+import unittest
+from urllib.error import HTTPError
+
+import central_catalog as catalog
+
+
+class OfflineUpstream:
+    def __init__(self, releases, public=True, budget=100):
+        self.releases = releases
+        self.public = public
+        self.requests = 0
+        self.stopped = False
+        self.budget = budget
+
+    def fetch(self, url, github):
+        if not github:
+            raise AssertionError("The release scanner contacted an upstream discovery source.")
+        self.requests += 1
+        if "/releases?" in url:
+            return self.releases
+        return {"id": 100, "full_name": url.split("/repos/", 1)[1], "private": not self.public}
+
+
+def mod(name="Weather Tweaks", asset="WeatherTweaks.dll", tag="v1.0.0", version="1.0.0"):
+    return catalog.community_mod({"Name": name, "ModUrl": "https://github.com/test-owner/weather",
+                                  "Download": f"https://github.com/test-owner/weather/releases/download/{tag}/{asset}",
+                                  "Version": version, "Author": "Test Publisher", "Dependencies": ["ModSettings"],
+                                  "Status": {"working": True}, "TestedOn": {"tld": "2.61", "ml": "0.7.2"}})
+
+
+def release(tag, *names, draft=False, preview=False, repo="test-owner/weather"):
+    return {"id": 10, "tag_name": tag, "draft": draft, "prerelease": preview,
+            "published_at": "2026-12-14T12:00:00Z",
+            "assets": [{"id": 100 + i, "name": name, "state": "uploaded", "size": 1024,
+                        "digest": "sha256:" + "a" * 64,
+                        "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{name}"}
+                       for i, name in enumerate(names)]}
+
+
+class CentralCatalogTests(unittest.TestCase):
+    def test_catalog_checksum_requires_reviewed_release_asset_and_version(self):
+        target = mod()
+        item = release("Latest", target["asset"])
+        raw = item["assets"][0]
+        raw.update(digest=None, updated_at="2026-12-14T12:00:00Z")
+        target["verifiedPackages"] = [{
+            "asset": target["asset"], "sha256": "c" * 64, "version": "2.0.0",
+            "versionSource": "melonInfo", "identity": {"name": target["name"]},
+            "packageMembership": "singleReleaseAsset",
+            "catalogPin": {"repositoryId": 100, "releaseId": 10, "assetId": 100,
+                           "size": 1024, "updatedAt": raw["updated_at"]},
+        }]
+        channels, status = catalog.choose(target, [item], True, 100)
+        self.assertEqual("matched", status)
+        asset = channels["stable"]["asset"]
+        self.assertIsNone(asset["sha256"])
+        self.assertEqual({"catalogSha256": "c" * 64}, asset["hashes"])
+        self.assertEqual("c" * 64, asset["expectedSha256"])
+        raw["updated_at"] = "2026-12-14T13:00:00Z"
+        self.assertIsNone(catalog.choose(target, [item], True, 100)[0]["stable"])
+        raw["updated_at"] = "2026-12-14T12:00:00Z"
+        self.assertIsNone(catalog.choose(target, [item], True, 999)[0]["stable"])
+        raw["digest"] = "sha256:" + "d" * 64
+        self.assertIsNone(catalog.choose(target, [item], True, 100)[0]["stable"])
+        raw["digest"] = None
+        target["origins"] = ["collection", "community"]
+        self.assertIsNone(catalog.choose(target, [item], True, 100)[0]["stable"])
+
+    def test_hash_sources_are_distinct_and_release_conflicts_stop_selection(self):
+        item = release("v1.0.0", "WeatherTweaks.dll")
+        asset = catalog.release_asset("test-owner/weather", "v1.0.0", item["assets"][0])
+        proof = {"sha256": "a" * 64, "publisherSha256": "a" * 64}
+        result = catalog.resolved_asset(asset, proof, 100, 10, True)
+        self.assertEqual({"publisherSha256": "a" * 64, "githubAssetDigest": "a" * 64}, result["hashes"])
+        proof["publisherSha256"] = "b" * 64
+        self.assertIsNone(catalog.resolved_asset(asset, proof, 100, 10, True))
+
+    def test_unsupported_member_keeps_catalog_package_manual(self):
+        channels = {"stable": {"reviewedAsset": True, "packageMembership": "publisherDeclaredMembers",
+                               "asset": {"expectedSha256": "a" * 64},
+                               "installationBlockers": ["Unsupported content"]}}
+        self.assertEqual("manual", catalog.installation_status({}, channels, "matched"))
+    def test_official_bytes_without_digest_are_information_only(self):
+        target = mod()
+        target["unattestedObservations"] = [{
+            "tag": "Latest", "asset": target["asset"], "assetId": 100, "size": 1024,
+            "version": "2.0.0", "versionSource": "melonInfo", "declaredName": "Weather",
+            "observedAt": 1797294685,
+        }]
+        item = release("Latest", target["asset"])
+        item["assets"][0]["digest"] = None
+        result, _, _ = catalog.publish([dict(target, id="test")], {}, OfflineUpstream([item]))
+        output = result["mods"][0]
+        self.assertEqual("2.0.0", output["observedGitHubVersions"]["stable"]["version"])
+        self.assertIsNone(output["channels"]["stable"])
+        item["assets"][0]["id"] += 1
+        self.assertEqual({}, catalog.observed_versions(target, [item]))
+    def test_verified_non_numeric_tag_keeps_independent_dll_version(self):
+        target = mod()
+        target["verifiedPackages"] = [{
+            "asset": target["asset"], "sha256": "a" * 64, "version": "2.0.2",
+            "versionSource": "melonInfo", "identity": {"name": target["name"]},
+            "packageMembership": "singleReleaseAsset",
+        }]
+        chosen, status = catalog.choose(target, [release("Latest", target["asset"])], True)
+        self.assertEqual("matched", status)
+        self.assertIsNone(chosen["stable"]["releaseVersion"])
+        self.assertEqual("2.0.2", chosen["stable"]["version"])
+
+    def test_replaced_asset_does_not_reuse_evidence_or_fall_back_to_old_release(self):
+        target = mod()
+        target["verifiedPackages"] = [{
+            "asset": target["asset"], "sha256": "a" * 64, "version": "1.0.0",
+            "versionSource": "melonInfo", "identity": {"name": target["name"]},
+            "packageMembership": "singleReleaseAsset",
+        }]
+        old = release("v1.0.0", target["asset"])
+        new = release("v1.0.1", target["asset"])
+        new["published_at"] = "2026-12-15T12:00:00Z"
+        new["assets"][0]["digest"] = "sha256:" + "b" * 64
+        chosen, status = catalog.choose(target, [old, new], True)
+        self.assertEqual("asset_changed_requires_verification", status)
+        self.assertIsNone(chosen["stable"])
+        new["assets"][0]["digest"] = None
+        self.assertIsNone(catalog.choose(target, [old, new], True)[0]["stable"])
+
+    def test_verified_members_and_prerelease_are_pinned(self):
+        target = mod()
+        target["verifiedPackages"] = [{
+            "asset": target["asset"], "sha256": "a" * 64, "version": "1.2.0",
+            "versionSource": "melonInfo", "identity": {"name": target["name"]},
+            "packageMembership": "publisherDeclaredMembers", "membershipTag": "v1.2.0-beta",
+            "members": [{"name": "DifferentName.modcomponent", "sha256": "a" * 64}],
+        }]
+        beta = release("v1.2.0-beta", target["asset"], "DifferentName.modcomponent")
+        chosen, status = catalog.choose(target, [beta], True)
+        self.assertEqual("matched", status)
+        self.assertIsNone(chosen["stable"])
+        self.assertEqual("DifferentName.modcomponent", chosen["prerelease"]["otherAssets"][0]["name"])
+        beta["assets"][1]["digest"] = "sha256:" + "b" * 64
+        self.assertIsNone(catalog.choose(target, [beta], True)[0]["prerelease"])
+
+    def test_discovery_keeps_verified_identity_after_repository_rename(self):
+        original = mod()
+        master = catalog.merge([], [original])
+        target = master[0]
+        target["repositoryAliases"] = [target["repository"]]
+        target["repository"] = "test-owner/new-weather"
+        target["asset"] = "ConfirmedName.dll"
+        target["verifiedPackages"] = [{"asset": "ConfirmedName.dll"}]
+        target["compatibility"] = {"source": "publisher", "version": "2.0.0", "game": "2.61"}
+        after = catalog.merge(master, [mod()])
+        self.assertEqual(1, len(after))
+        self.assertEqual("test-owner/new-weather", after[0]["repository"])
+        self.assertEqual("ConfirmedName.dll", after[0]["asset"])
+        self.assertEqual("2.0.0", after[0]["compatibility"]["version"])
+    def test_updates_continue_after_discovery_disappears(self):
+        master = catalog.merge([], [mod()])
+        initial, _, _ = catalog.publish(master, {}, OfflineUpstream([release("v1.0.0", "WeatherTweaks.dll")]))
+        survivor = catalog.merge(master, [])
+        updated, _, _ = catalog.publish(survivor, initial, OfflineUpstream([release("v1.2.0", "WeatherTweaks.dll")]))
+        old, new = initial["mods"][0], updated["mods"][0]
+        self.assertEqual(old["id"], new["id"])
+        self.assertEqual("1.0.0", new["compatibility"]["version"])
+        self.assertEqual("1.2.0", new["channels"]["stable"]["version"])
+
+    def test_publisher_history_survives_discovery_and_registry_id_is_retained(self):
+        owned = catalog.owned_mod({"name": "Weather", "repository": "https://github.com/test-owner/weather",
+                                    "asset": "WeatherTweaks.dll", "version": "1.2.0", "testedVersion": "1.2.0",
+                                    "testedGame": "2.61", "testedLoader": "0.7.2", "testedStatus": "Not Tested",
+                                    "compatibilityHistory": [{"version": "1.0.0", "game": "2.60", "status": "Working"}]})
+        master = catalog.merge([], [owned])
+        original_id = master[0]["id"]
+        master = catalog.merge(master, [mod()])
+        self.assertEqual(1, len(master))
+        self.assertEqual(original_id, master[0]["id"])
+        self.assertEqual("publisher", master[0]["compatibility"]["source"])
+        self.assertEqual("Not Tested", master[0]["compatibility"]["status"])
+        self.assertIn("1.0.0", [item["version"] for item in master[0]["compatibilityHistory"]])
+
+    def test_shared_repository_queries_once_and_keeps_channels_separate(self):
+        master = catalog.merge([], [mod(), mod("Night Tweaks", "NightTweaks.7z", "night/v1.0.0")])
+        server = OfflineUpstream([
+            release("v1.2.0", "WeatherTweaks.dll"),
+            release("night/v2.0.0", "NightTweaks.7z"),
+            release("night/v3.0.0-beta.1", "NightTweaks.7z", preview=True),
+            release("night/v9.0.0", "NightTweaks.7z", draft=True),
+        ])
+        result, _, _ = catalog.publish(master, {}, server)
+        rows = {row["name"]: row for row in result["mods"]}
+        self.assertEqual(2, server.requests)
+        self.assertEqual("1.2.0", rows["Weather Tweaks"]["channels"]["stable"]["version"])
+        self.assertEqual("2.0.0", rows["Night Tweaks"]["channels"]["stable"]["version"])
+        self.assertEqual("3.0.0-beta.1", rows["Night Tweaks"]["channels"]["prerelease"]["version"])
+
+    def test_detects_conflicts_and_does_not_infer_package_members(self):
+        target = mod()
+        channels, status = catalog.choose(target, [release("v1.1.0", "WeatherTweaks.dll", "Optional.raw")], True)
+        self.assertEqual("matched", status)
+        self.assertEqual("requiresReview", channels["stable"]["packageMembership"])
+        channels, status = catalog.choose(target, [release("v1.1.0", "WeatherTweaks.dll")] * 2, True)
+        self.assertEqual("ambiguous_release", status)
+        self.assertIsNone(channels["stable"])
+
+    def test_shared_tag_does_not_claim_independent_dll_versions(self):
+        master = catalog.merge([], [mod(), mod("Other Mod", "Other.dll")])
+        snapshot, _, _ = catalog.publish(master, {},
+                                         OfflineUpstream([release("v1.2.0", "WeatherTweaks.dll", "Other.dll")]))
+        for row in snapshot["mods"]:
+            self.assertEqual("shared_release_version_unverified", row["status"])
+            self.assertEqual("1.2.0", row["channels"]["stable"]["releaseVersion"])
+            self.assertIsNone(row["channels"]["stable"]["version"])
+
+    def test_independent_mod_version_does_not_inherit_new_release_tag(self):
+        target = mod(tag="v2.0.0", version="1.0.0")
+        channels, status = catalog.choose(target, [release("v2.0.0", "WeatherTweaks.dll"),
+                                                   release("v3.0.0", "WeatherTweaks.dll")], True)
+        self.assertEqual("independent_version_requires_mapping", status)
+        self.assertEqual("3.0.0", channels["stable"]["releaseVersion"])
+        self.assertIsNone(channels["stable"]["version"])
+
+    def test_bad_repository_keeps_only_old_verified_result(self):
+        master = catalog.merge([], [mod()])
+        initial, _, _ = catalog.publish(master, {}, OfflineUpstream([release("v1.0.0", "WeatherTweaks.dll")]))
+        hidden = OfflineUpstream([release("v2.0.0", "WeatherTweaks.dll")], public=False)
+        result, _, _ = catalog.publish(master, initial, hidden)
+        self.assertEqual(1, hidden.requests)
+        self.assertEqual("repository_unverified", result["mods"][0]["status"])
+        self.assertEqual(initial["mods"][0]["checkedAt"], result["mods"][0]["checkedAt"])
+        self.assertEqual(initial["mods"][0]["channels"], result["mods"][0]["channels"])
+
+    def test_versioned_archive_and_wrong_download_origin(self):
+        target = mod(asset="WeatherTweaks-1.0.0.rar")
+        self.assertEqual("matched", catalog.choose(target, [release("v1.1.0", "WeatherTweaks-1.1.0.rar")], True)[1])
+        self.assertEqual("no_matching_release", catalog.choose(target, [
+            release("v1.1.0", "WeatherTweaks-1.1.0.rar", repo="other-owner/weather")], True)[1])
+
+    def test_old_numbering_scheme_cannot_claim_a_newer_version(self):
+        target = mod(tag="v1.2.3.1", version="1.2.3.1")
+        stale = {**release("v1.21", "WeatherTweaks.dll"), "published_at": "2022-05-01T00:00:00Z"}
+        current = {**release("v1.2.3.1", "WeatherTweaks.dll"), "published_at": "2026-05-01T00:00:00Z"}
+        channels, status = catalog.choose(target, [stale, current], True)
+        self.assertEqual("version_order_conflict", status)
+        self.assertEqual("v1.2.3.1", channels["stable"]["tag"])
+        self.assertIsNone(channels["stable"]["version"])
+
+    def test_quota_stop_leaves_a_cursor_and_last_valid_data(self):
+        master = catalog.merge([], [mod(), {**mod(), "repository": "zz/pending"}])
+        result, scanned, cursor = catalog.publish(master, {}, OfflineUpstream([], budget=2))
+        self.assertEqual({"test-owner/weather"}, set(scanned))
+        self.assertEqual("zz/pending", cursor)
+        self.assertEqual("scan_pending", result["mods"][1]["status"])
+
+    def test_etag_reuses_validated_response_and_rate_limit_stops_queue(self):
+        url = "https://api.github.com/repos/test-owner/weather"
+        expected = {"id": 100, "full_name": "test-owner/weather", "private": False}
+        client = catalog.Client({url: {"etag": '"checkpoint"', "value": expected}}, "fixture")
+
+        class ResponseSequence:
+            def open(self, request, timeout):
+                self_outer.assertEqual('"checkpoint"', request.get_header("If-none-match"))
+                if client.requests == 1:
+                    raise HTTPError(url, 304, "", {"X-RateLimit-Remaining": "100"}, None)
+                raise HTTPError(url, 429, "", {"X-RateLimit-Remaining": "0"}, None)
+
+        self_outer = self
+        client.opener = ResponseSequence()
+        self.assertEqual(expected, client.fetch(url, github=True))
+        self.assertEqual(1, client.not_modified)
+        self.assertIsNone(client.fetch(url, github=True))
+        self.assertIsNone(client.fetch(url, github=True))
+        self.assertEqual(2, client.requests)
+        self.assertEqual(1, client.deferred)
+
+
+if __name__ == "__main__":
+    unittest.main()

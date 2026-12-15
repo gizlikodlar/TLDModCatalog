@@ -1,0 +1,58 @@
+name: Refresh independent mod catalog
+on:
+  schedule:
+    - cron: '37 1-23/2 * * *'
+  workflow_dispatch:
+    inputs:
+      no_discovery:
+        description: Run independently of the tldmods.net upstream
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: refresh-catalog
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .central-catalog-cache/github-etags.json
+            .central-catalog-cache/scan-cursor.json
+          key: central-release-etags-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: central-release-etags-v2-
+      - name: Discover mods and synchronize public releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NO_DISCOVERY: ${{ inputs.no_discovery || false }}
+        run: |
+          args=(--legacy shadow)
+          if [[ "$NO_DISCOVERY" == "true" ]]; then args+=(--no-discovery); fi
+          python3 -B tools/central_catalog.py "${args[@]}"
+          printf '### Central catalog scan\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat .central-catalog-cache/last-run.json >> "$GITHUB_STEP_SUMMARY"
+          printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain scan telemetry and legacy previews
+        uses: actions/upload-artifact@v4
+        with:
+          name: catalog-scan-${{ github.run_id }}
+          path: |
+            .central-catalog-cache/last-run.json
+            .central-catalog-cache/legacy-preview/
+          include-hidden-files: true
+          retention-days: 14
+      - name: Publish registry and unified catalog
+        run: |
+          git add -- mod-registry.json unified-catalog.json catalog.json extended-community.json
+          git diff --cached --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Refresh independent mod catalog'
+          git push origin HEAD:main

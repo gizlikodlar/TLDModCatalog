@@ -1,0 +1,693 @@
+"""Maintain a durable mod registry and publish one independent read-only snapshot."""
+import argparse
+import datetime as dt
+from email.utils import parsedate_to_datetime
+import json
+import os
+import re
+import tempfile
+import time
+import uuid
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import unquote, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+ROOT = Path(__file__).resolve().parents[1]
+DISCOVERY = "https://tldmods.net/api.json?details"
+API = "https://api.github.com"
+REPO = re.compile(r"/?([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/?")
+DOWNLOAD = re.compile(r"/([^/]+/[^/]+)/releases/(?:download/(.+)|latest/download)/([^/]+)")
+VERSION = re.compile(r"v?\.?(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?(-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", re.I)
+EXTENSIONS = {".dll", ".zip", ".rar", ".7z", ".modcomponent"}
+MAX_BYTES = 8 * 1024 * 1024
+PAGE_SIZE = 50
+MAX_PAGES = 2
+
+
+def utc():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def read(path, default):
+    return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else default
+
+
+def write(path, value, limit=MAX_BYTES):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+    if len(data) > limit:
+        raise ValueError(f"{path.name} exceeds the JSON size limit")
+    if path.exists() and path.read_bytes() == data:
+        return len(data)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as pending:
+        temp = Path(pending.name)
+        try:
+            pending.write(data)
+        except BaseException:
+            pending.close()
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return len(data)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def github_repo(value):
+    uri = urlsplit(value or "")
+    if uri.scheme != "https" or uri.netloc.lower() != "github.com":
+        return None
+    match = REPO.fullmatch(uri.path.split("/releases", 1)[0])
+    return match[1].lower() if match else None
+
+
+def tag_parts(tag):
+    if not tag:
+        return None
+    for offset in (0, *(i + 1 for i, char in enumerate(tag) if char in "/-_")):
+        version = VERSION.fullmatch(tag[offset:])
+        if version:
+            numbers = tuple(int(value or 0) for value in version.groups()[:4])
+            # A stable tag sorts after pre-releases with the same numeric core.
+            suffix = version[5]
+            pre = tuple((0, int(part)) if part.isdigit() else (1, part)
+                        for part in (suffix or "")[1:].split(".") if part)
+            return tag[:offset], tag[offset:].lstrip("vV."), (numbers, suffix is None, pre)
+    return None
+
+
+def selector(repository, name, asset, tag, source_version, author, compatibility, dependencies, origin):
+    parsed = tag_parts(tag)
+    separate = bool(parsed and tag_parts(source_version) and parsed[2] != tag_parts(source_version)[2])
+    return {"repository": repository, "name": name, "author": author, "asset": asset, "seedTag": tag,
+            "tagPrefix": parsed[0] if parsed else "", "seedVersion": source_version,
+            "separateVersion": separate, "compatibility": compatibility, "dependencies": dependencies,
+            "origins": [origin]}
+
+
+def community_mod(mod):
+    name = mod.get("DisplayName") or mod.get("Name")
+    if not isinstance(name, str) or not name.strip():
+        return None
+    url = urlsplit(mod.get("Download") or "")
+    match = DOWNLOAD.fullmatch(url.path) if url.scheme == "https" and url.netloc.lower() == "github.com" else None
+    declared = github_repo(mod.get("ModUrl"))
+    repo = declared or (match[1].lower() if match else github_repo(mod.get("Download")))
+    if not repo:
+        return None
+    asset, tag = (unquote(match[3]), unquote(match[2]) if match[2] else None) if match and match[1].lower() == repo else (None, None)
+    tested = mod.get("TestedOn") or {}
+    status = mod.get("Status") or {}
+    compatibility = {"source": "tldmods.net", "version": mod.get("Version"),
+                     "game": tested.get("tld"), "loader": tested.get("ml"),
+                     "working": status.get("working"), "beta": status.get("beta")}
+    return selector(repo, name, asset, tag, mod.get("Version"), mod.get("Author"),
+                    compatibility, mod.get("Dependencies") or [], "community")
+
+
+def owned_mod(mod):
+    repo = github_repo(mod.get("repository"))
+    if not repo:
+        return None
+    compatibility = {"source": "publisher", "version": mod.get("testedVersion"),
+                     "game": mod.get("testedGame"), "loader": mod.get("testedLoader"),
+                     "status": mod.get("testedStatus") or
+                     ("Working" if mod.get("testedVersion") and mod.get("testedGame") else None),
+                     "working": mod.get("testedStatus") == "Working" if mod.get("testedStatus") else
+                     (True if mod.get("testedVersion") and mod.get("testedGame") else None)}
+    result = selector(repo, mod["name"], mod.get("asset"), None, mod.get("version"), mod.get("author"),
+                      compatibility, mod.get("dependencies") or [], "collection")
+    result["compatibilityHistory"] = [
+        {"source": "publisher", "version": item.get("version"), "game": item.get("game"),
+         "loader": item.get("loader"), "status": item.get("status")}
+        for item in mod.get("compatibilityHistory", []) if isinstance(item, dict) and item.get("version")
+    ]
+    return result
+
+
+def folded(value):
+    return "".join(c for c in (value or "").casefold() if c.isalnum())
+
+
+def asset_family(asset, version):
+    name = (asset or "").casefold()
+    if version and tag_parts(version):
+        name = re.sub(r"(?<![0-9.])" + re.escape(tag_parts(version)[1].casefold()) + r"(?=\.[a-z0-9]+$)",
+                      "{version}", name)
+    return name
+
+
+def merge_compatibility(previous, incoming):
+    records = {}
+    for mod in (previous, incoming):
+        for item in [*mod.get("compatibilityHistory", []), mod.get("compatibility") or {}]:
+            if item.get("version") and item.get("game"):
+                records[tuple(item.get(key) for key in ("source", "version", "game", "loader"))] = item
+    return list(records.values())
+
+
+def merge(master, candidates):
+    for item in (candidate for candidate in candidates if candidate is not None):
+        repo, name, asset = item["repository"], item["name"], item["asset"]
+        family = asset_family(asset, item["seedVersion"])
+        same_repo = [existing for existing in master if existing["repository"] == repo or repo in existing.get("repositoryAliases", [])]
+        matches = [existing for existing in same_repo if
+                   existing["tagPrefix"] == item["tagPrefix"] and family and
+                   asset_family(existing["asset"], existing["seedVersion"]) == family]
+        if len(matches) != 1:
+            matches = [existing for existing in same_repo if folded(existing["name"]) == folded(name)
+                       and (not existing["asset"] or not asset or repo in existing.get("repositoryAliases", []))]
+        if len(matches) == 1:
+            existing = matches[0]
+            previous = existing.get("compatibility") or {}
+            existing["compatibilityHistory"] = merge_compatibility(existing, item)
+            if not existing["asset"] and asset and not existing.get("verifiedPackages"):
+                for key in ("asset", "seedTag", "tagPrefix", "seedVersion", "separateVersion"):
+                    existing[key] = item[key]
+            existing["origins"] = sorted(set(existing["origins"] + item["origins"]))
+            previous_version = tag_parts(previous.get("version"))
+            incoming_version = tag_parts((item.get("compatibility") or {}).get("version"))
+            older_publisher_record = (previous.get("source") == "publisher" and previous_version and
+                                      (not incoming_version or incoming_version[2] < previous_version[2]))
+            if (not existing.get("verifiedPackages") or previous.get("version") == (item.get("compatibility") or {}).get("version")) and (
+                    previous.get("source") != "publisher" or ("collection" in item["origins"] and not older_publisher_record)):
+                existing["compatibility"] = item["compatibility"]
+                existing["dependencies"] = item["dependencies"]
+            continue
+        seed = f"tldmodcatalog:{repo}|{item['tagPrefix']}|{family or folded(name)}"
+        item["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+        if not any(existing["id"] == item["id"] for existing in master):
+            master.append(item)
+    return sorted(master, key=lambda item: (item["repository"], item["id"]))
+
+
+class Client:
+    def __init__(self, cache, token, budget=860, retry_at=0):
+        self.cache, self.token, self.budget = cache, token, budget
+        self.opener = build_opener(NoRedirect())
+        self.requests = self.not_modified = self.failures = self.deferred = 0
+        self.remaining = None
+        self.limit = None
+        self.first_used = self.last_used = None
+        self.timestamp_repositories = set()
+        self.retry_at = retry_at
+        self.stopped = retry_at > time.time()
+
+    def fetch(self, url, github=False):
+        if github and (self.stopped or self.requests >= self.budget):
+            self.deferred += 1
+            return None
+        headers = {"User-Agent": "TLDModCatalog", "Accept": "application/json"}
+        cached = self.cache.get(url, {}) if github else {}
+        if github:
+            target = urlsplit(url)
+            if target.scheme != "https" or target.netloc != "api.github.com" or not target.path.startswith("/repos/"):
+                raise ValueError("Untrusted GitHub API URL")
+            headers["Authorization"] = "Bearer " + self.token
+            etag = cached.get("etag")
+            cached_assets = cached.get("value")
+            old_release_cache = isinstance(cached_assets, list) and (
+                target.path.removeprefix("/repos/").removesuffix("/releases") in self.timestamp_repositories) and any(
+                "updated_at" not in asset for release in cached_assets for asset in release.get("assets", []))
+            if etag and not old_release_cache:
+                headers["If-None-Match"] = etag
+            self.requests += 1
+        try:
+            with self.opener.open(Request(url, headers=headers), timeout=18) as response:
+                if github:
+                    self.observe(response.headers)
+                data = response.read(MAX_BYTES + 1)
+                if len(data) > MAX_BYTES:
+                    raise ValueError("Response exceeds size limit")
+                value = json.loads(data)
+                if github:
+                    value = compact_api_value(value)
+                    self.cache[url] = {"etag": response.headers.get("ETag"), "value": value}
+                return value
+        except HTTPError as error:
+            try:
+                if github:
+                    self.observe(error.headers)
+                    if error.code == 304 and "value" in cached:
+                        self.not_modified += 1
+                        return cached["value"]
+                    if error.code in (403, 429, 401):
+                        self.stopped = True
+                    if error.code in (403, 429):
+                        self.defer_until(error.headers, default_delay=120)
+                self.failures += 1
+                return None
+            finally:
+                error.close()
+        except (URLError, OSError, ValueError):
+            self.failures += 1
+            return None
+
+    def observe(self, headers):
+        for key, field in (("X-RateLimit-Remaining", "remaining"), ("X-RateLimit-Limit", "limit"),
+                           ("X-RateLimit-Used", "last_used")):
+            value = headers.get(key)
+            if value and value.isdecimal():
+                setattr(self, field, int(value))
+        if self.first_used is None and self.last_used is not None:
+            self.first_used = self.last_used
+        if self.remaining is not None and self.remaining <= 35:
+            self.stopped = True
+            self.defer_until(headers, default_delay=3600)
+
+    def defer_until(self, headers, default_delay):
+        now = time.time()
+        retry = headers.get("Retry-After") or ""
+        reset = headers.get("X-RateLimit-Reset") or ""
+        suggested = []
+        if retry.isdecimal():
+            suggested.append(now + int(retry))
+        elif retry:
+            try:
+                suggested.append(parsedate_to_datetime(retry).timestamp())
+            except (ValueError, TypeError, OverflowError):
+                pass
+        if reset.isdecimal() and self.remaining is not None and self.remaining <= 35:
+            suggested.append(int(reset))
+        self.retry_at = max(self.retry_at, *(suggested or [now + default_delay]))
+
+
+def compact_api_value(value):
+    if isinstance(value, dict):
+        return {key: value.get(key) for key in ("id", "full_name", "private")}
+    if not isinstance(value, list):
+        return None
+    return [{**{key: release.get(key) for key in ("id", "tag_name", "draft", "prerelease", "published_at")},
+             "assets": [{key: asset.get(key) for key in ("id", "name", "state", "size", "digest", "browser_download_url", "updated_at")}
+                        for asset in release.get("assets", [])]} for release in value]
+
+
+def scan_repo(repo, client):
+    root = f"{API}/repos/{repo}"
+    public = client.fetch(root, github=True)
+    if (not isinstance(public, dict) or public.get("private") is not False or
+            str(public.get("full_name", "")).casefold() != repo or not isinstance(public.get("id"), int)):
+        return None
+    releases = []
+    for page in range(1, MAX_PAGES + 1):
+        result = client.fetch(f"{root}/releases?per_page={PAGE_SIZE}&page={page}", github=True)
+        if not isinstance(result, list):
+            return None
+        releases.extend(result)
+        if len(result) < PAGE_SIZE:
+            return public["id"], releases, True
+    return public["id"], releases, False
+
+
+def release_asset(repo, tag, raw):
+    name = raw.get("name") or ""
+    url = urlsplit(raw.get("browser_download_url") or "")
+    match = DOWNLOAD.fullmatch(url.path)
+    if (not match or url.scheme != "https" or url.netloc.lower() != "github.com" or url.query or url.fragment or
+            match[1].lower() != repo or match[2] is None or unquote(match[2]) != tag or unquote(match[3]) != name or
+            "/" in name or "\\" in name or raw.get("state") != "uploaded" or
+            not isinstance(raw.get("size"), int) or raw["size"] <= 0 or not isinstance(raw.get("id"), int)):
+        return None
+    digest = raw.get("digest") or ""
+    if digest and not re.fullmatch(r"sha256:[a-fA-F0-9]{64}", digest):
+        return None
+    return {"id": raw["id"], "name": name, "url": url.geturl(), "size": raw["size"],
+            "sha256": digest[7:].lower() if re.fullmatch(r"sha256:[a-fA-F0-9]{64}", digest) else None,
+            **({"updatedAt": raw["updated_at"]} if raw.get("updated_at") else {})}
+
+
+def resolved_asset(asset, record, repo_id, release_id, allow_catalog):
+    """Validate a hash against its source and the immutable parts of the review record."""
+    expected = record.get("sha256")
+    if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+        return None
+    github = asset["sha256"]
+    if github and github != expected:
+        return None
+    pin = record.get("catalogPin")
+    publisher = record.get("publisherSha256")
+    if publisher and publisher != expected:
+        return None
+    if pin:
+        if (not allow_catalog or not asset.get("updatedAt") or
+                pin != {"repositoryId": repo_id, "releaseId": release_id, "assetId": asset["id"],
+                        "size": asset["size"], "updatedAt": asset["updatedAt"]}):
+            return None
+    if not github and not (publisher or pin):
+        return None
+    hashes = {key: value for key, value in (
+        ("publisherSha256", publisher), ("githubAssetDigest", github),
+        ("catalogSha256", expected if pin else None)) if value}
+    return {**asset, "hashes": hashes, "expectedSha256": expected,
+            "hashSource": next(iter(hashes)), "communityCatalogHash": bool(pin)}
+
+def verified_choices(mod, releases, complete, repository_id=None):
+    """Reuse static inspection only while the exact GitHub asset bytes still match."""
+    records = mod.get("verifiedPackages", [])
+    selected = {"stable": None, "prerelease": None}
+    pending = set()
+    allow_catalog = mod.get("origins") == ["community"]
+    excluded = set(mod.get("excludedLegacyTags", []))
+    names = {name.casefold() for name in mod.get("assetSelectors", [])}
+    names.update(record["asset"].casefold() for record in records)
+    for channel in selected:
+        choices = []
+        for release in releases:
+            if release.get("draft") is not False:
+                continue
+            tag = release.get("tag_name") or ""
+            if tag in excluded:
+                continue
+            parsed = tag_parts(tag)
+            preview = bool(release.get("prerelease") or (parsed and not parsed[2][1]))
+            if preview != (channel == "prerelease"):
+                continue
+            assets = [asset for raw in release.get("assets", [])
+                      if (asset := release_asset(mod["repository"], tag, raw)) is not None]
+            matches = [asset for asset in assets if asset["name"].casefold() in names]
+            if not matches:
+                continue
+            evidence = []
+            for asset in matches:
+                for record in records:
+                    if (record["asset"].casefold() != asset["name"].casefold() or
+                            (record.get("membershipTag") and record["membershipTag"] != tag)):
+                        continue
+                    source = resolved_asset(asset, record, repository_id, release.get("id"), allow_catalog)
+                    if source is None:
+                        continue
+                    members = []
+                    for member in record.get("members", []):
+                        found = [verified for item in assets if item["name"] == member["name"]
+                                 if (verified := resolved_asset(item, member, repository_id,
+                                                                release.get("id"), allow_catalog)) is not None]
+                        if len(found) != 1:
+                            break
+                        members.extend(found)
+                    else:
+                        evidence.append((source, record, members))
+            if len(evidence) > 1:
+                specific = [item for item in evidence if item[1].get("membershipTag") == tag]
+                if specific:
+                    evidence = specific
+            choices.append((release.get("published_at") or "", tag, release, evidence))
+        if choices:
+            newest = max(item[0] for item in choices)
+            top = [item for item in choices if item[0] == newest]
+            if len(top) != 1 or len(top[0][3]) != 1:
+                pending.add(channel)
+                continue
+            _, tag, release, evidence = top[0]
+            asset, record, members = evidence[0]
+            selected[channel] = {"releaseId": release.get("id"), "tag": tag,
+                                 "releaseVersion": tag_parts(tag)[1] if tag_parts(tag) else None,
+                                 "version": record["version"], "versionSource": record["versionSource"],
+                                 "publishedAt": release.get("published_at"), "asset": asset,
+                                 "otherAssets": members, "packageMembership": record["packageMembership"] if record.get("membershipTag") or
+                                 len(release.get("assets", [])) == 1 else "requiresReview",
+                                 "identity": record["identity"], "reviewedAsset": True,
+                                 **({"installationBlockers": record["installationBlockers"]}
+                                    if record.get("installationBlockers") else {}),
+                                 **({"variants": record["variants"]} if record.get("variants") else {}),
+                                 **({"archiveMembers": record["archiveMembers"]} if record.get("archiveMembers") else {}),
+                                 **({"requiredAssembly": record["requiredAssembly"]}
+                                    if record.get("requiredAssembly") else {})}
+    status = ("history_incomplete" if not complete else "asset_changed_requires_verification" if "stable" in pending or (pending and not selected["stable"])
+              else "matched" if any(selected.values()) else "no_matching_release")
+    return selected, status
+
+
+def choose(mod, releases, complete, repository_id=None):
+    if mod.get('verifiedPackages'):
+        return verified_choices(mod, releases, complete, repository_id)
+    chosen = {"stable": None, "prerelease": None}
+    if not mod["asset"] or Path(mod["asset"]).suffix.casefold() not in EXTENSIONS:
+        return chosen, "asset_selector_missing"
+    candidates = {key: [] for key in chosen}
+    family = asset_family(mod["asset"], mod["seedVersion"])
+    for release in releases:
+        tag = release.get("tag_name") or ""
+        parsed = tag_parts(tag)
+        if release.get("draft") is not False or not parsed or parsed[0] != mod["tagPrefix"]:
+            continue
+        _, version, order = parsed
+        assets = [asset for raw in release.get("assets", [])
+                  if (asset := release_asset(mod["repository"], tag, raw)) is not None]
+        matches = [asset for asset in assets if asset["name"] == mod["asset"] or
+                   asset_family(asset["name"], version) == family]
+        if not matches:
+            continue
+        channel = "prerelease" if release.get("prerelease") or not order[1] else "stable"
+        if len(matches) != 1:
+            candidates[channel].append((order, release.get("published_at") or "", None))
+            continue
+        selected = matches[0]
+        siblings = [asset for asset in assets if asset["id"] != selected["id"]]
+        possible_components = [asset for asset in siblings if Path(asset["name"]).suffix.casefold() in
+                               EXTENSIONS | {".bundle", ".unity3d", ".raw", ".dat", ".pak", ".json"}]
+        candidate = {"releaseId": release.get("id"), "tag": tag, "releaseVersion": version,
+                     "version": None if mod["separateVersion"] else version,
+                     "versionSource": "releaseTagOnly" if mod["separateVersion"] else "releaseTag",
+                     "publishedAt": release.get("published_at"), "asset": {**selected,
+                         **({"hashes": {"githubAssetDigest": selected["sha256"]},
+                             "expectedSha256": selected["sha256"], "hashSource": "githubAssetDigest"}
+                            if selected["sha256"] else {})},
+                     "otherAssets": possible_components,
+                     "packageMembership": "requiresReview" if possible_components or
+                     len(assets) != len(release.get("assets", [])) else "singleReleaseAsset"}
+        candidates[channel].append((order, release.get("published_at") or "", candidate))
+    ambiguous = False
+    inconsistent_order = False
+    for key, versions in candidates.items():
+        if not versions:
+            continue
+        latest = max(rank for rank, _, _ in versions)
+        top = [(published, candidate) for rank, published, candidate in versions if rank == latest]
+        newest_publication = max(published for _, published, _ in versions)
+        if top and max(published for published, _ in top) < newest_publication:
+            inconsistent_order = True
+            top = [(published, candidate) for _, published, candidate in versions if published == newest_publication]
+        if len(top) == 1 and top[0][1] is not None:
+            chosen[key] = top[0][1]
+        else:
+            ambiguous = True
+    seed = tag_parts(mod["seedVersion"])
+    stable = tag_parts(chosen["stable"]["releaseVersion"]) if chosen["stable"] else None
+    preview = tag_parts(chosen["prerelease"]["releaseVersion"]) if chosen["prerelease"] else None
+    seed_is_preview = ((mod.get("compatibility") or {}).get("beta") is True or
+                       (seed and (not seed[2][1] or (preview and preview[2][0] == seed[2][0]))))
+    below_baseline = bool(stable and seed and stable[2] < seed[2] and not seed_is_preview)
+    status = ("ambiguous_release" if ambiguous else "independent_version_requires_mapping" if mod["separateVersion"]
+              else "version_order_conflict" if inconsistent_order else "catalog_baseline_unconfirmed" if below_baseline
+              else "history_incomplete" if not complete else "matched" if any(chosen.values()) else "no_matching_release")
+    if status in ("version_order_conflict", "catalog_baseline_unconfirmed"):
+        for candidate in chosen.values():
+            if candidate:
+                candidate["version"] = None
+                candidate["versionSource"] = "releaseTagOnly"
+    return chosen, status
+
+
+def observed_versions(mod, releases):
+    """Describe known official bytes without presenting them as verified update candidates."""
+    observations = mod.get("unattestedObservations", [])
+    if not observations:
+        return {}
+    candidates = {"stable": [], "prerelease": []}
+    for release in releases:
+        if release.get("draft") is not False:
+            continue
+        tag = release.get("tag_name") or ""
+        parsed = tag_parts(tag)
+        channel = "prerelease" if release.get("prerelease") or (parsed and not parsed[2][1]) else "stable"
+        for raw in release.get("assets", []):
+            asset = release_asset(mod["repository"], tag, raw)
+            if not asset or asset["sha256"]:
+                continue
+            for record in observations:
+                if (record.get("tag"), record.get("assetId"), record.get("asset"), record.get("size")) != (
+                        tag, asset["id"], asset["name"], asset["size"]):
+                    continue
+                candidates[channel].append((release.get("published_at") or "", {
+                    "tag": tag, "version": record["version"], "versionSource": record["versionSource"],
+                    "declaredName": record["declaredName"],
+                    "observedAt": dt.datetime.fromtimestamp(record["observedAt"], dt.timezone.utc).isoformat(),
+                    "source": "officialGitHubAsset", "publishedSha256Available": False,
+                }))
+    result = {}
+    for channel, entries in candidates.items():
+        if entries:
+            latest = max(published for published, _ in entries)
+            top = [value for published, value in entries if published == latest]
+            if len(top) == 1:
+                result[channel] = top[0]
+    return result
+
+def installation_status(mod, channels, status):
+    main = channels.get("stable") or channels.get("prerelease")
+    if mod.get("releaseTrackObservations") or mod.get("packageReview"):
+        return "manual"
+    if main is None:
+        return "unconfirmed"
+    if main.get("installationBlockers") or main.get("packageMembership") == "manualOversizeDll":
+        return "manual"
+    if (status == "matched" and main.get("reviewedAsset") and main["asset"].get("expectedSha256")
+            and main["packageMembership"] != "requiresReview"):
+        return "catalogReady"
+    return "unconfirmed"
+
+def publish(master, previous, client, only=None, resume=None):
+    if isinstance(client, Client):
+        client.timestamp_repositories = {mod["repository"] for mod in master if any(
+            record.get("catalogPin") or any(member.get("catalogPin") for member in record.get("members", []))
+            for record in mod.get("verifiedPackages", []))}
+    by_id = {row["id"]: row for row in previous.get("mods", [])}
+    repositories = {}
+    timestamp = utc()
+    rows = []
+    tracks = {}
+    for mod in master:
+        if mod["asset"]:
+            track = (mod["repository"], mod["tagPrefix"])
+            tracks[track] = tracks.get(track, 0) + 1
+    ordered = master
+    if resume and only is None:
+        first = next((index for index, mod in enumerate(master) if mod["repository"] >= resume), 0)
+        ordered = master[first:] + master[:first]
+    next_repo = None
+    for mod in ordered:
+        public_mod = {key: value for key, value in mod.items() if key not in
+                      {"verifiedPackages", "unattestedObservations", "assetSelectors", "repositoryAliases", "excludedLegacyTags"}}
+        repo = mod["repository"]
+        old = by_id.get(mod["id"], {})
+        if only is not None and repo not in only:
+            if old:
+                rows.append(old)
+            continue
+        if repo not in repositories and (client.stopped or client.requests >= client.budget):
+            next_repo = next_repo or repo
+            if old:
+                rows.append(old)
+            else:
+                rows.append({**public_mod, "status": "scan_pending", "checkedAt": None, "channels": {}})
+            continue
+        if repo not in repositories:
+            repositories[repo] = scan_repo(repo, client)
+        scan = repositories[repo]
+        expected_repository_id = mod.get("verifiedRepositoryId") or old.get("repositoryId")
+        if scan is None or (expected_repository_id and expected_repository_id != scan[0]):
+            rows.append({**public_mod, "repositoryId": old.get("repositoryId"), "status": "repository_unverified",
+                         "checkedAt": old.get("checkedAt"), "channels": old.get("channels", {})})
+            continue
+        repo_id, releases, complete = scan
+        channels, status = choose(mod, releases, complete, repo_id)
+        if status == "matched" and not mod.get("verifiedPackages") and tracks.get((repo, mod["tagPrefix"]), 0) > 1:
+            status = "shared_release_version_unverified"
+            for candidate in channels.values():
+                if candidate:
+                    candidate["version"] = None
+                    candidate["versionSource"] = "sharedReleaseTagOnly"
+        versions = observed_versions(mod, releases) if complete else {}
+        rows.append({**public_mod, "repositoryId": repo_id, "status": status, "checkedAt": timestamp,
+                     "channels": channels, "installationStatus": installation_status(mod, channels, status),
+                     **({"observedGitHubVersions": versions} if versions else {})})
+    rows.sort(key=lambda mod: (mod["repository"], mod["id"]))
+    return {"schemaVersion": 1, "generatedAt": timestamp, "mods": rows}, repositories, next_repo
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--workspace", type=Path, default=ROOT)
+    parser.add_argument("--no-discovery", action="store_true")
+    parser.add_argument("--only-repository", action="append")
+    parser.add_argument("--budget", type=int, default=860)
+    parser.add_argument("--legacy", choices=("shadow", "publish"))
+    args = parser.parse_args()
+    token = os.environ.get("GH_TOKEN")
+    if not token:
+        parser.error("GH_TOKEN must be provided in the process environment")
+    end = args.workspace
+    master_file = end / "mod-registry.json"
+    out_file = end / "unified-catalog.json"
+    work_cache = end / ".central-catalog-cache"
+    cache_file = work_cache / "github-etags.json"
+    cursor_file = work_cache / "scan-cursor.json"
+    start = time.monotonic()
+    try:
+        cache = read(cache_file, {})
+    except (OSError, ValueError):
+        cache = {}
+    cursor = read(cursor_file, {})
+    client = Client(cache if isinstance(cache, dict) else {}, token, args.budget, cursor.get("retryAt", 0))
+    master = read(master_file, {"mods": []})["mods"]
+    collection_doc = read(end / "catalog.json", {"mods": []})
+    collection = collection_doc["mods"]
+    discovery = None if args.no_discovery else client.fetch(DISCOVERY)
+    if (not isinstance(discovery, list) or not discovery or len(discovery) > 5000 or
+            any(not isinstance(item, dict) for item in discovery)):
+        discovery = None
+    if not master and discovery is None:
+        parser.error("The first run requires an upstream discovery snapshot")
+    master = merge(master, [*(owned_mod(mod) for mod in collection),
+                           *(community_mod(mod) for mod in discovery or [])])
+    write(master_file, {"schemaVersion": 1, "mods": master})
+    previous = read(out_file, {})
+    catalog, scanned, next_repo = publish(master, previous, client,
+                                          set(args.only_repository) if args.only_repository else None,
+                                          cursor.get("nextRepository"))
+    legacy_report = None
+    if args.legacy and any(scanned.values()):
+        import legacy_catalog_projection as projection
+        import refresh_extended
+        legacy_path = end / "extended-community.json"
+        legacy_previous = read(legacy_path, {})
+        policy = client.fetch(refresh_extended.POLICY) if discovery is not None else None
+
+        def shared_releases(repo):
+            # The legacy schemas still use upstream repository URLs. Reuse canonical
+            # responses only when the requested URL identity actually matches.
+            if repo not in scanned and not client.stopped and client.requests < client.budget:
+                scanned[repo] = scan_repo(repo, client)
+            result = scanned.get(repo)
+            return result[1] if result and result[2] else None
+
+        owned, extended, owned_valid = projection.build(
+            collection_doc, legacy_previous, discovery, policy, shared_releases
+        )
+        legacy_report = projection.audit(collection_doc, legacy_previous, owned, extended, owned_valid)
+        report_dir = work_cache / "legacy-preview"
+        write(report_dir / "catalog.json", owned)
+        write(report_dir / "extended-community.json", extended, limit=2 * 1024 * 1024)
+        if args.legacy == "publish":
+            write(end / "catalog.json", owned)
+            write(legacy_path, extended, limit=2 * 1024 * 1024)
+    write(cache_file, client.cache, limit=64 * 1024 * 1024)
+    if args.only_repository is None:
+        write(cursor_file, {"nextRepository": next_repo, "retryAt": client.retry_at})
+    if not any(scanned.values()):
+        raise RuntimeError("No GitHub repository could be verified. Existing catalog was retained.")
+    size = write(out_file, catalog)
+    counts = {}
+    for row in catalog["mods"]:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    report = {"mods": len(master), "repositories": len({row["repository"] for row in master}),
+              "scanned": len(scanned), "verifiedRepositories": sum(value is not None for value in scanned.values()),
+              "discovery": "disabled" if args.no_discovery else "available" if discovery is not None else "unavailable",
+              "requests": client.requests, "notModified": client.not_modified, "failures": client.failures,
+              "deferred": client.deferred, "limit": client.limit, "firstUsed": client.first_used,
+              "lastUsed": client.last_used, "remaining": client.remaining, "statuses": counts,
+              "seconds": round(time.monotonic() - start, 2), "jsonBytes": size, "nextRepository": next_repo,
+              "restoredCacheEntries": len(cache), "legacyProjection": legacy_report}
+    write(work_cache / "last-run.json", report)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

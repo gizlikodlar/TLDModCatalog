@@ -81,3 +81,24 @@ current compatibility fields when the test matches the listed release.
 Release synchronization preserves these records. Compatibility for a new
 release requires its own test result. This workflow covers the publisher's
 collection.
+
+
+### Verified package records for the unified catalog
+
+The unified catalog is generated locally from the durable registry and GitHub release metadata. Registry IDs survive repository moves. Repository aliases remain discovery inputs and canonical repositories are checked against their GitHub repository IDs.
+
+A reviewed asset records its exact name, SHA-256, publisher and mod identity, and the version read from MelonInfo or ModComponent build information. A release tag and a mod version are independent. Verified mappings are reused by the scheduled scanner without downloading package bytes. A changed or missing digest on the latest known asset requires a new review. Stable and prerelease results are considered independently.
+
+For releases with separate components, a reviewed package record identifies each required asset by exact name and SHA-256. Release-specific membership and variants are scoped to that release. A version match can coexist with incomplete package membership, so consumers must continue applying installer verification and must not construct a partial install from a version result. Separate local observations of assets without a published digest never become trusted install or update metadata. Compatibility remains scoped to the version that was tested.
+
+The optional Windows inspection tool in `tools/inspect_catalog_packages.py` checks official release bytes against the cached GitHub digest and reads assembly attributes with a locally supplied Mono.Cecil DLL. It never executes the inspected binaries. It also records bounded observations for content packages and assets without published digests. Keep these and downloaded packages local. Routine catalog publication does not require the inspection tool.
+
+The optional observedGitHubVersions field reports version metadata read from an official asset without a published digest. It describes the dated inspection and is never an update decision or a verified installation plan.
+
+### Catalog-calculated SHA-256
+
+The unified catalog separates `publisherSha256`, `githubAssetDigest`, and `catalogSha256` inside each reviewed asset's `hashes` record. The legacy `sha256` field represents GitHub's asset digest. `expectedSha256` identifies the exact bytes a consumer must verify before staging the package. Catalog-calculated hashes apply to reviewed community packages. They do not satisfy the Manager self-update publisher checksum requirement.
+
+A catalog review binds the locally calculated digest to the canonical GitHub repository ID, release ID, asset ID, size, and asset update timestamp. Each required companion asset is bound and hashed individually. A changed pin or disagreement with a published digest makes the release require new review. At download time, consumers must still hash every file and reject a mismatch even if release metadata appears unchanged. New release bytes require static inspection before a new local digest is recorded.
+
+`installationStatus: catalogReady` means the catalog has a reviewed version and package plan. The current Manager has not been integrated with these fields. Runtime compatibility, dependencies, user consent, and transaction safety still belong to the Manager.
