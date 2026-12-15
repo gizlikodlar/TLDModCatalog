@@ -18,7 +18,7 @@
       "dependencies": [],
       "status": {
         "beta": false,
-        "working": false
+        "working": true
       },
       "testedon": {
         "tldversion": "2.61",
