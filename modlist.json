@@ -85,7 +85,8 @@
         "working": true
       },
       "testedon": {
-        "tldversion": "2.61"
+        "tldversion": "2.61",
+        "mlversion": "0.7.2"
       }
     },
     {
