@@ -1,7 +1,7 @@
 """Reconcile a validated upstream snapshot without treating an outage as removal."""
 
 
-def index(rows):
+def group(rows):
     if not isinstance(rows, list) or not 0 < len(rows) <= 5000:
         raise ValueError("empty or invalid community snapshot")
     result = {}
@@ -18,18 +18,33 @@ def index(rows):
                 (row["Dependencies"] is not None and not isinstance(row["Dependencies"], list))):
             raise ValueError("incomplete community row")
         key = name.strip().casefold()
-        if key in result:
-            raise ValueError("duplicate community row")
-        result[key] = row
+        same_name = result.setdefault(key, [])
+        if row not in same_name:
+            same_name.append(row)
     return result
 
 
-def reconcile(previous, incoming, pending, to_selector):
+def index(groups, repeated, identity):
+    result = {}
+    for name, rows in groups.items():
+        for row in rows:
+            key = name if name not in repeated else name + "|" + identity(row)
+            if key in result:
+                raise ValueError(f"conflicting upstream identity for {name[:80]}")
+            result[key] = row
+    return result
+
+
+def reconcile(previous, incoming, pending, to_selector, identity):
     """A failed pull leaves both the accepted snapshot and pending removals intact."""
     stats = {"added": 0, "updated": 0, "pendingRemoval": len(pending), "removed": 0}
     try:
-        current = index(incoming)
-        old = index(previous) if previous else {}
+        current_groups = group(incoming)
+        old_groups = group(previous) if previous else {}
+        repeated = {name for groups in (old_groups, current_groups)
+                    for name, rows in groups.items() if len(rows) > 1}
+        current = index(current_groups, repeated, identity)
+        old = index(old_groups, repeated, identity)
         missing = old.keys() - current.keys()
         # Check lost identities, not net size: additions cannot mask bulk loss.
         limit = min(20, max(1, len(old) // 20))
@@ -50,4 +65,5 @@ def reconcile(previous, incoming, pending, to_selector):
         "added": len(current.keys() - old.keys()),
         "updated": sum(current[key] != old[key] for key in old.keys() & current.keys()),
         "pendingRemoval": len(next_pending), "removed": len(removed),
+        "repeatedNames": len(repeated), "duplicateRowsCollapsed": len(incoming) - len(current),
     }

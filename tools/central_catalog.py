@@ -146,6 +146,13 @@ def asset_family(asset, version):
     return name
 
 
+def community_disambiguator(raw):
+    mod = community_mod(raw)
+    if mod:
+        return json.dumps([mod["repository"], mod["tagPrefix"], asset_family(mod["asset"], mod["seedVersion"])])
+    return json.dumps([raw.get("Source"), raw["ModUrl"], raw["Download"]], sort_keys=True)
+
+
 def merge_compatibility(previous, incoming):
     records = {}
     for mod in (previous, incoming):
@@ -749,7 +756,8 @@ def main():
     discovery = None
     if not args.no_discovery and not scope and args.legacy == "publish":
         discovery, pending, removed, stats = community_sync.reconcile(
-            legacy_previous.get("community", []), client.fetch(DISCOVERY), pending, community_mod)
+            legacy_previous.get("community", []), client.fetch(DISCOVERY), pending,
+            community_mod, community_disambiguator)
     if not master and discovery is None:
         parser.error("The first run requires an upstream discovery snapshot")
     if not scope:

@@ -19,7 +19,7 @@ class CommunitySyncTests(unittest.TestCase):
         self.old = [row(f"Mod{i:02d}") for i in range(25)]
 
     def sync(self, old, new, pending=()):
-        return community.reconcile(old, new, list(pending), catalog.community_mod)
+        return community.reconcile(old, new, list(pending), catalog.community_mod, catalog.community_disambiguator)
 
     def test_discover_and_update_metadata_with_a_stable_registry_id(self):
         old = self.old[0]
@@ -58,7 +58,7 @@ class CommunitySyncTests(unittest.TestCase):
     def test_malformed_empty_and_bulk_even_with_replacements_are_rejected(self):
         truncated = dict(self.old[0])
         del truncated["Dependencies"]
-        duplicate = [*self.old, self.old[0]]
+        duplicate = [*self.old, {**self.old[0], "Author": "Conflicting metadata"}]
         replacements = [row("Replacement1"), row("Replacement2"), *self.old[2:]]
         for sample in (None, [], [truncated, *self.old[1:]], duplicate, replacements):
             with self.subTest(sample=sample is not None):
@@ -66,6 +66,21 @@ class CommunitySyncTests(unittest.TestCase):
                 self.assertIsNone(accepted)
                 self.assertEqual(["mod00"], same)
                 self.assertEqual([], removed)
+
+    def test_same_name_different_repositories_and_exact_duplicates(self):
+        original = self.old[0]
+        sibling = row(original["Name"], "another-repository")
+        accepted, pending, removed, stats = self.sync(self.old, [*self.old, original, sibling])
+        self.assertEqual(26, len(accepted))
+        self.assertEqual(1, stats["duplicateRowsCollapsed"])
+        self.assertEqual(1, stats["repeatedNames"])
+        self.assertEqual(([], []), (pending, removed))
+        accepted, pending, removed, _ = self.sync(accepted, self.old)
+        self.assertEqual(26, len(accepted))
+        self.assertEqual(1, len(pending))
+        accepted, pending, removed, _ = self.sync(accepted, self.old, pending)
+        self.assertEqual([sibling], removed)
+        self.assertEqual(25, len(accepted))
 
     def test_custom_and_repository_siblings_are_independent(self):
         records = [row("First", "shared"), row("Second", "shared"), row("Custom")]
