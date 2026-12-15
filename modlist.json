@@ -1,146 +1,136 @@
 {
-    "version":  1,
-    "author":  "gizlikodlar",
-    "authorURL":  "https://github.com/gizlikodlar",
-    "mods":  [
-                 {
-                     "type":  "mod",
-                     "name":  "BearClawKnifeMooseHideWrap",
-                     "displayName":  "Bear Claw Knife \u0026 Moose Hide Wrap",
-                     "author":  "gizlikodlar",
-                     "version":  "0.9.30",
-                     "modURL":  "https://github.com/gizlikodlar/bearclawknifemoosehidewrap",
-                     "downloadURL":  "https://github.com/gizlikodlar/bearclawknifemoosehidewrap/releases/download/v0.9.30/BearClawKnifeMooseHideWrap.dll",
-                     "description":  "Craft bear-claw tools and a moose-hide hood.",
-                     "categories":  [
-                                        "Crafting"
-                                    ],
-                     "dependencies":  [
-
-                                      ],
-                     "status":  {
-                                    "beta":  false,
-                                    "working":  true
-                                },
-                     "testedon":  {
-                                      "tldversion":  "2.61",
-                                      "mlversion":  "0.7.2"
-                                  }
-                 },
-                 {
-                     "type":  "mod",
-                     "name":  "SelectingBad",
-                     "displayName":  "Selecting Bad",
-                     "author":  "gizlikodlar",
-                     "version":  "1.1.0",
-                     "modURL":  "https://github.com/gizlikodlar/selectingbad",
-                     "downloadURL":  "https://github.com/gizlikodlar/selectingbad/releases/download/v1.1.0/SelectingBad.dll",
-                     "description":  "Customize which options appear in supported game selection screens.",
-                     "categories":  [
-                                        "Quality of Life"
-                                    ],
-                     "dependencies":  [
-
-                                      ],
-                     "status":  {
-                                    "beta":  false,
-                                    "working":  true
-                                },
-                     "testedon":  {
-                                      "tldversion":  "2.61",
-                                      "mlversion":  "0.7.2"
-                                  }
-                 },
-                 {
-                     "type":  "mod",
-                     "name":  "SmartFireStarting",
-                     "displayName":  "Smart Fire Starting",
-                     "author":  "gizlikodlar",
-                     "version":  "1.1.2",
-                     "modURL":  "https://github.com/gizlikodlar/smartfirestarting",
-                     "downloadURL":  "https://github.com/gizlikodlar/smartfirestarting/releases/download/v1.1.2/SmartFireStarting.dll",
-                     "description":  "Choose preferred materials when opening the fire-starting panel.",
-                     "categories":  [
-                                        "Quality of Life"
-                                    ],
-                     "dependencies":  [
-
-                                      ],
-                     "status":  {
-                                    "beta":  false,
-                                    "working":  true
-                                },
-                     "testedon":  {
-                                      "tldversion":  "2.61",
-                                      "mlversion":  "0.7.2"
-                                  }
-                 },
-                 {
-                     "type":  "mod",
-                     "name":  "SmartFireTestKit",
-                     "displayName":  "Smart Fire Test Kit",
-                     "author":  "gizlikodlar",
-                     "version":  "1.0.0",
-                     "modURL":  "https://github.com/gizlikodlar/smartfirestarting",
-                     "downloadURL":  "https://github.com/gizlikodlar/smartfirestarting/releases/download/testkit-v1.0.0/SmartFireTestKit.dll",
-                     "description":  null,
-                     "categories":  [
-
-                                    ],
-                     "dependencies":  [
-
-                                      ],
-                     "status":  {
-                                    "beta":  true
-                                }
-                 },
-                 {
-                     "type":  "mod",
-                     "name":  "SmartRadialMenu",
-                     "displayName":  "Smart Radial Menu",
-                     "author":  "gizlikodlar",
-                     "version":  "1.0.2",
-                     "modURL":  "https://github.com/gizlikodlar/smartradialmenu",
-                     "downloadURL":  "https://github.com/gizlikodlar/smartradialmenu/releases/download/v1.0.2/SmartRadialMenu.dll",
-                     "description":  "Customize the radial menu and access items from it.",
-                     "categories":  [
-                                        "Quality of Life"
-                                    ],
-                     "dependencies":  [
-
-                                      ],
-                     "status":  {
-                                    "beta":  false,
-                                    "working":  true
-                                },
-                     "testedon":  {
-                                      "tldversion":  "2.61",
-                                      "mlversion":  "0.7.2"
-                                  }
-                 },
-                 {
-                     "type":  "plugin",
-                     "name":  "TldModManager",
-                     "displayName":  "TLD Mod Manager",
-                     "author":  "gizlikodlar",
-                     "version":  "1.3.2",
-                     "modURL":  "https://github.com/gizlikodlar/tldmodmanager",
-                     "downloadURL":  "https://github.com/gizlikodlar/tldmodmanager/releases/download/v1.3.2/TldModManager.dll",
-                     "description":  "Browse and manage mods in The Long Dark. Updates through its verified self-update channel.",
-                     "categories":  [
-                                        "Utilities"
-                                    ],
-                     "dependencies":  [
-
-                                      ],
-                     "status":  {
-                                    "beta":  false,
-                                    "working":  true
-                                },
-                     "testedon":  {
-                                      "tldversion":  "2.61",
-                                      "mlversion":  "0.7.2"
-                                  }
-                 }
-             ]
+  "version": 1,
+  "author": "gizlikodlar",
+  "authorURL": "https://github.com/gizlikodlar",
+  "mods": [
+    {
+      "type": "mod",
+      "name": "BearClawKnifeMooseHideWrap",
+      "displayName": "Bear Claw Knife \u0026 Moose Hide Wrap",
+      "author": "gizlikodlar",
+      "version": "0.9.30",
+      "modURL": "https://github.com/gizlikodlar/bearclawknifemoosehidewrap",
+      "downloadURL": "https://github.com/gizlikodlar/bearclawknifemoosehidewrap/releases/download/v0.9.30/BearClawKnifeMooseHideWrap.dll",
+      "description": "Craft bear-claw tools and a moose-hide hood.",
+      "categories": [
+        "Crafting"
+      ],
+      "dependencies": [],
+      "status": {
+        "beta": false,
+        "working": true
+      },
+      "testedon": {
+        "tldversion": "2.61",
+        "mlversion": "0.7.2"
+      }
+    },
+    {
+      "type": "mod",
+      "name": "SelectingBad",
+      "displayName": "Selecting Bad",
+      "author": "gizlikodlar",
+      "version": "1.1.0",
+      "modURL": "https://github.com/gizlikodlar/selectingbad",
+      "downloadURL": "https://github.com/gizlikodlar/selectingbad/releases/download/v1.1.0/SelectingBad.dll",
+      "description": "Customize which options appear in supported game selection screens.",
+      "categories": [
+        "Quality of Life"
+      ],
+      "dependencies": [],
+      "status": {
+        "beta": false,
+        "working": true
+      },
+      "testedon": {
+        "tldversion": "2.61",
+        "mlversion": "0.7.2"
+      }
+    },
+    {
+      "type": "mod",
+      "name": "SmartFireStarting",
+      "displayName": "Smart Fire Starting",
+      "author": "gizlikodlar",
+      "version": "1.1.2",
+      "modURL": "https://github.com/gizlikodlar/smartfirestarting",
+      "downloadURL": "https://github.com/gizlikodlar/smartfirestarting/releases/download/v1.1.2/SmartFireStarting.dll",
+      "description": "Choose preferred materials when opening the fire-starting panel.",
+      "categories": [
+        "Quality of Life"
+      ],
+      "dependencies": [],
+      "status": {
+        "beta": false,
+        "working": true
+      },
+      "testedon": {
+        "tldversion": "2.61",
+        "mlversion": "0.7.2"
+      }
+    },
+    {
+      "type": "mod",
+      "name": "SmartFireTestKit",
+      "displayName": "Smart Fire Test Kit",
+      "author": "gizlikodlar",
+      "version": "1.0.0",
+      "modURL": "https://github.com/gizlikodlar/smartfirestarting",
+      "downloadURL": "https://github.com/gizlikodlar/smartfirestarting/releases/download/testkit-v1.0.0/SmartFireTestKit.dll",
+      "description": null,
+      "categories": [],
+      "dependencies": [],
+      "status": {
+        "beta": true,
+        "working": true
+      },
+      "testedon": {
+        "tldversion": "2.61"
+      }
+    },
+    {
+      "type": "mod",
+      "name": "SmartRadialMenu",
+      "displayName": "Smart Radial Menu",
+      "author": "gizlikodlar",
+      "version": "1.0.2",
+      "modURL": "https://github.com/gizlikodlar/smartradialmenu",
+      "downloadURL": "https://github.com/gizlikodlar/smartradialmenu/releases/download/v1.0.2/SmartRadialMenu.dll",
+      "description": "Customize the radial menu and access items from it.",
+      "categories": [
+        "Quality of Life"
+      ],
+      "dependencies": [],
+      "status": {
+        "beta": false,
+        "working": true
+      },
+      "testedon": {
+        "tldversion": "2.61",
+        "mlversion": "0.7.2"
+      }
+    },
+    {
+      "type": "plugin",
+      "name": "TldModManager",
+      "displayName": "TLD Mod Manager",
+      "author": "gizlikodlar",
+      "version": "1.3.2",
+      "modURL": "https://github.com/gizlikodlar/tldmodmanager",
+      "downloadURL": "https://github.com/gizlikodlar/tldmodmanager/releases/download/v1.3.2/TldModManager.dll",
+      "description": "Browse and manage mods in The Long Dark. Updates through its verified self-update channel.",
+      "categories": [
+        "Utilities"
+      ],
+      "dependencies": [],
+      "status": {
+        "beta": false,
+        "working": true
+      },
+      "testedon": {
+        "tldversion": "2.61",
+        "mlversion": "0.7.2"
+      }
+    }
+  ]
 }
