@@ -736,6 +736,7 @@ def main():
     parser.add_argument("--replay-id")
     parser.add_argument("--budget", type=int, default=860)
     parser.add_argument("--legacy", choices=("shadow", "publish"))
+    parser.add_argument("--package-reader", type=Path)
     args = parser.parse_args()
     token = os.environ.get("GH_TOKEN")
     if not token:
@@ -794,6 +795,19 @@ def main():
         catalog, community_rows, own_rows if isinstance(own_rows, list) else [], effective_policy.get("overrides")
     )
     compatibility_report = {"publisherRecords": len(publisher_results), "additionalRestRequests": 0}
+    package_report = None
+    if args.package_reader:
+        import package_metadata
+
+        metadata_cache_file = work_cache / "package-metadata.json"
+        try:
+            metadata_cache = read(metadata_cache_file, {})
+        except (OSError, ValueError):
+            metadata_cache = {}
+        package_report = package_metadata.enrich(
+            catalog, previous, metadata_cache, args.package_reader.resolve(), scope or None
+        )
+        write(metadata_cache_file, metadata_cache, limit=16 * 1024 * 1024)
     event = None
     if args.release_event_id is not None:
         event = apply_release_event(previous, catalog, scanned, next(iter(scope)),
@@ -848,6 +862,7 @@ def main():
               "verifiedRegistryRepositories": registry_verified,
               "discovery": "disabled" if args.no_discovery or scope else "available" if discovery is not None else "unavailable",
               "communitySync": stats, "activeMods": len(active), "developerCompatibility": compatibility_report,
+              "packageMetadata": package_report,
               "requests": client.requests, "notModified": client.not_modified, "failures": client.failures,
               "deferred": client.deferred, "limit": client.limit, "firstUsed": client.first_used,
               "lastUsed": client.last_used, "remaining": client.remaining, "statuses": counts,

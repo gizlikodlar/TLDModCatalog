@@ -144,3 +144,17 @@ set `"protected": true` on that entry in `mod-registry.json`. Publisher
 collection and custom entries retain their existing protection. Protected
 entries stay active if tldmods.net stops listing them, and the same scheduled
 scan continues to track their stable and prerelease releases.
+
+### Static release package metadata
+
+The scheduled full scan and targeted release update inspect official DLL and ZIP assets
+without loading their assemblies. The catalog stores the inspected SHA-256, primary DLL
+paths, raw MelonLoader assembly reference, publisher-declared build version when available,
+and explicit exact or minimum version requirements in the selected channel's
+`packageMetadata`. Compatibility tests stay in the separate `compatibility` record.
+
+The scanner reuses successful results for unchanged assets and rereads changed uploads.
+For legacy GitHub assets that have no published digest it computes SHA-256 during download
+and associates the inspection with the GitHub asset ID, upload metadata and size.
+Ambiguous packages and packages outside the inspection limits have no inferred version.
+This inspection supplies display metadata and does not grant permission to install a package.

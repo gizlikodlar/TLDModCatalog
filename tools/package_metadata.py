@@ -1,0 +1,304 @@
+"""Static metadata for exact GitHub release assets. Never loads a mod assembly."""
+import argparse
+import collections
+import concurrent.futures
+import hashlib
+import http.client
+import json
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+MIB = 1024 * 1024
+DLL_LIMIT = 64 * MIB
+ZIP_LIMIT = 512 * MIB
+UNPACKED_LIMIT = 2 * 1024 * MIB
+CHUNK = 256 * 1024
+SHA256 = re.compile(r"[a-fA-F0-9]{64}\Z")
+TYPES = {".dll", ".zip"}
+CACHE_VERSION = 1
+RESERVED_STEMS = {"con", "prn", "aux", "nul", *(f"{prefix}{number}" for prefix in ("com", "lpt")
+                                               for number in "123456789¹²³")}
+
+
+class Rejected(ValueError):
+    pass
+
+
+def github_url(url, *, redirect=False):
+    parts = urllib.parse.urlsplit(url)
+    allowed = {"github.com"}
+    if redirect:
+        allowed.update(("release-assets.githubusercontent.com", "objects.githubusercontent.com",
+                        "github-releases.githubusercontent.com"))
+    return (parts.scheme == "https" and parts.hostname in allowed and
+            parts.port in (None, 443) and not parts.username and not parts.password and not parts.fragment)
+
+
+class ReleaseRedirects(urllib.request.HTTPRedirectHandler):
+    max_redirections = 4
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        if not github_url(newurl, redirect=True):
+            raise Rejected("untrusted_redirect")
+        return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+
+def asset_plan(repository, release):
+    asset = release.get("asset") or {}
+    name, url, tag = asset.get("name"), asset.get("url"), release.get("tag")
+    if not isinstance(name, str) or not isinstance(url, str) or not isinstance(tag, str):
+        raise Rejected("no_release_asset")
+    suffix = PurePosixPath(name).suffix.lower()
+    if suffix not in TYPES:
+        raise Rejected("unsupported_asset_type")
+    parts = urllib.parse.urlsplit(url)
+    if (not github_url(url) or parts.query or any(c in name for c in "/\\:") or
+            urllib.parse.unquote(parts.path).casefold() != f"/{repository}/releases/download/{tag}/{name}".casefold()):
+        raise Rejected("unverified_asset_url")
+    size = asset.get("size")
+    if type(size) is not int or not 0 < size <= (DLL_LIMIT if suffix == ".dll" else ZIP_LIMIT):
+        raise Rejected("download_size_limit")
+    digests = [asset.get(key) for key in ("sha256", "expectedSha256") if asset.get(key)]
+    if any(not isinstance(value, str) or not SHA256.fullmatch(value) for value in digests):
+        raise Rejected("invalid_expected_hash")
+    if len({value.lower() for value in digests}) > 1:
+        raise Rejected("conflicting_expected_hashes")
+    expected = digests[0].lower() if digests else None
+    if expected:
+        key = ("sha256", expected, suffix)
+    else:
+        asset_id, updated = asset.get("id"), asset.get("updatedAt")
+        if type(asset_id) is not int or asset_id <= 0 or not isinstance(updated, str) or not updated:
+            raise Rejected("unversioned_asset")
+        key = ("github-asset", repository.lower(), asset_id, updated, size, suffix)
+    return key, url, size, expected, suffix
+
+
+def download(url, path, size, expected):
+    opener = urllib.request.build_opener(ReleaseRedirects())
+    for attempt in range(2):
+        digest, count = hashlib.sha256(), 0
+        deadline = time.monotonic() + 120
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "TLDModCatalog-PackageMetadata/1"})
+            with opener.open(request, timeout=15) as source, path.open("wb") as output:
+                while block := source.read(CHUNK):
+                    count += len(block)
+                    if count > size:
+                        raise Rejected("download_size_mismatch")
+                    if time.monotonic() > deadline:
+                        raise TimeoutError()
+                    digest.update(block)
+                    output.write(block)
+            if count != size:
+                raise OSError("incomplete asset")
+            sha256 = digest.hexdigest()
+            if expected and sha256 != expected:
+                raise Rejected("checksum_mismatch")
+            return sha256
+        except urllib.error.HTTPError as error:
+            if error.code < 500 and error.code not in {408, 429}:
+                raise Rejected(f"asset_http_{error.code}") from error
+            if error.code == 429 or attempt:
+                raise Rejected(f"asset_http_{error.code}") from error
+        except (OSError, urllib.error.URLError, http.client.HTTPException) as error:
+            if attempt:
+                raise Rejected("download_failed") from error
+        time.sleep(1)
+
+
+def archive_dlls(archive):
+    entries = archive.infolist()
+    if len(entries) > 4096 or sum(member.file_size for member in entries) > UNPACKED_LIMIT:
+        raise Rejected("zip_expanded_limit")
+    paths, files, folders, dlls = set(), set(), set(), []
+    for member in entries:
+        name = member.orig_filename.replace("\\", "/").removesuffix("/")
+        parts = name.split("/")
+        if (not name or any(not part or part in {".", ".."} or part.endswith((" ", ".")) or
+                            part.split(".", 1)[0].casefold() in RESERVED_STEMS or
+                            any(ord(c) < 32 or c in '<>:"|?*' for c in part) for part in parts)):
+            raise Rejected("unsafe_zip_path")
+        path = unicodedata.normalize("NFC", name).casefold()
+        parents = {"/".join(path.split("/")[:i]) for i in range(1, len(parts))}
+        directory = member.orig_filename.endswith(("/", "\\"))
+        kind = stat.S_IFMT(member.external_attr >> 16)
+        if path in paths or parents & files or not directory and path in folders:
+            raise Rejected("duplicate_or_conflicting_zip_path")
+        if kind not in (0, stat.S_IFDIR, stat.S_IFREG) or kind == stat.S_IFDIR and not directory:
+            raise Rejected("unsafe_zip_member_type")
+        if member.flag_bits & 1:
+            raise Rejected("encrypted_zip")
+        if member.file_size > 16 * MIB and member.file_size > 1000 * max(1, member.compress_size):
+            raise Rejected("zip_compression_ratio")
+        paths.add(path)
+        folders.update(parents)
+        if directory:
+            folders.add(path)
+        else:
+            files.add(path)
+            if path.endswith(".dll"):
+                if member.file_size > DLL_LIMIT:
+                    raise Rejected("dll_size_limit")
+                dlls.append(member)
+    if len(dlls) > 48:
+        raise Rejected("too_many_dlls")
+    return dlls
+
+
+def inspect_dll(reader, path):
+    result = subprocess.run(["dotnet", str(reader), str(path)], capture_output=True, timeout=8, check=False)
+    if result.returncode == 2:
+        return None
+    if result.returncode or len(result.stdout) > 65536:
+        raise Rejected("metadata_reader_failed")
+    return json.loads(result.stdout)
+
+
+def examine(plan, reader):
+    _, url, size, expected, suffix = plan
+    with tempfile.TemporaryDirectory(prefix="catalog-package-") as temp:
+        package = Path(temp) / ("package" + suffix)
+        sha256 = download(url, package, size, expected)
+        binaries = []
+        if suffix == ".dll":
+            metadata = inspect_dll(reader, package)
+            if metadata:
+                binaries.append({"path": PurePosixPath(urllib.parse.unquote(urllib.parse.urlsplit(url).path)).name, **metadata})
+        else:
+            try:
+                with zipfile.ZipFile(package) as archive:
+                    for member in archive_dlls(archive):
+                        local = Path(temp) / "member.dll"
+                        with archive.open(member) as source, local.open("wb") as output:
+                            # The declared DLL size is bounded; reading to EOF verifies its CRC.
+                            shutil.copyfileobj(source, output, CHUNK)
+                        metadata = inspect_dll(reader, local)
+                        if metadata:
+                            binaries.append({"path": member.orig_filename.replace("\\", "/"), **metadata})
+            except (zipfile.BadZipFile, NotImplementedError) as error:
+                return {"assetSha256": sha256, "rejected": type(error).__name__}
+            except Rejected as error:
+                if str(error) == "metadata_reader_failed":
+                    raise
+                return {"assetSha256": sha256, "rejected": str(error)}
+        return {"assetSha256": sha256, "binaries": binaries}
+
+
+def normalized(value):
+    return "".join(c for c in (value or "").casefold() if c.isalnum())
+
+
+def select_result(row, release, verified):
+    if verified.get("rejected"):
+        raise Rejected(verified["rejected"])
+    candidates = [item for item in verified["binaries"] if item["declaresMod"]]
+    identity = release.get("identity") or {}
+    assembly_hint = identity.get("assembly")
+    if assembly_hint:
+        candidates = [item for item in candidates if item["assembly"].casefold() == assembly_hint.casefold()]
+    elif len(candidates) > 1:
+        name_hints = {normalized(row.get("name")), normalized(identity.get("name"))} - {""}
+        candidates = [item for item in candidates if normalized(item.get("modName")) in name_hints]
+    if len(candidates) > 1:
+        fields = ("assembly", "modName", "references", "requirements", "unsupportedRequirement")
+        first = candidates[0]
+        if any(any(candidate[field] != first[field] for field in fields) for candidate in candidates[1:]):
+            raise Rejected("ambiguous_mod_dll")
+    if not candidates:
+        raise Rejected("ambiguous_mod_dll" if any(item["declaresMod"] for item in verified["binaries"]) else "no_mod_dll")
+    main = candidates[0]
+    references = main["references"]
+    return {"assetSha256": verified["assetSha256"], "inspectionVersion": CACHE_VERSION,
+            "assembly": main["assembly"], "dlls": [item["path"] for item in candidates],
+            "assemblyReference": references[0] if len(references) == 1 else None,
+            "publisherBuildVersion": identity.get("builtWithMelonLoader"),
+            "requirements": main["requirements"], "unsupportedRequirement": main["unsupportedRequirement"]}
+
+
+def enrich(catalog, previous, cache, reader, scope=None, workers=6):
+    previous_rows = {row["id"]: row for row in previous.get("mods", [])}
+    stats, plans, assignments = collections.Counter(), {}, []
+    for row in catalog["mods"]:
+        if scope and row["repository"] not in scope:
+            continue
+        for channel, release in (row.get("channels") or {}).items():
+            if not release:
+                continue
+            old = (previous_rows.get(row["id"], {}).get("channels") or {}).get(channel) or {}
+            old_metadata = old.get("packageMetadata")
+            release.pop("packageMetadata", None)
+            try:
+                plan = asset_plan(row["repository"], release)
+            except Rejected as error:
+                stats[str(error)] += 1
+                continue
+            key = json.dumps((CACHE_VERSION, plan[0]), separators=(",", ":"))
+            if old_metadata and old_metadata.get("inspectionVersion") == CACHE_VERSION:
+                try:
+                    if (asset_plan(row["repository"], old)[0] == plan[0] and
+                            (old.get("identity") or {}) == (release.get("identity") or {}) and
+                            (not plan[3] or old_metadata.get("assetSha256") == plan[3])):
+                        release["packageMetadata"] = old_metadata
+                        stats["reusedPublished"] += 1
+                        continue
+                except Rejected:
+                    pass
+            assignments.append((row, release, key))
+            if key not in cache:
+                plans[key] = plan
+
+    def inspect(item):
+        key, plan = item
+        try:
+            return key, examine(plan, reader), None
+        except (Rejected, zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError,
+                subprocess.TimeoutExpired, ValueError) as error:
+            reason = str(error) if isinstance(error, Rejected) else type(error).__name__
+            return key, None, reason
+
+    stats["assetInspections"] = len(plans)
+    failures = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for key, verified, error in pool.map(inspect, plans.items()):
+            if verified is not None:
+                cache[key] = verified
+            else:
+                failures[key] = error
+    for row, release, key in assignments:
+        try:
+            if key in failures:
+                raise Rejected(failures[key])
+            if key not in plans:
+                stats["reusedInspection"] += 1
+            release["packageMetadata"] = select_result(row, release, cache[key])
+            stats["publishedInspections"] += 1
+        except Rejected as error:
+            stats[str(error)] += 1
+    return dict(stats)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("catalog", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("cache", type=Path)
+    parser.add_argument("reader", type=Path)
+    args = parser.parse_args()
+    catalog = json.loads(args.catalog.read_bytes())
+    cache = json.loads(args.cache.read_bytes()) if args.cache.exists() else {}
+    from copy import deepcopy
+    report = enrich(catalog, deepcopy(catalog), cache, args.reader.resolve())
+    args.output.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    args.cache.write_text(json.dumps(cache, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(json.dumps(report, sort_keys=True))

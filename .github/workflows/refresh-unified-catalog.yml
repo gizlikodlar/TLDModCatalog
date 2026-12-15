@@ -28,14 +28,17 @@ jobs:
           path: |
             .central-catalog-cache/github-etags.json
             .central-catalog-cache/scan-cursor.json
+            .central-catalog-cache/package-metadata.json
           key: central-release-etags-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: central-release-etags-v2-
+      - name: Build static package metadata reader
+        run: dotnet build tools/PackageMetadata/PackageMetadata.csproj -c Release -o "$RUNNER_TEMP/catalog-metadata"
       - name: Discover mods and synchronize public releases
         env:
           GH_TOKEN: ${{ github.token }}
           NO_DISCOVERY: ${{ inputs.no_discovery || false }}
         run: |
-          args=(--legacy publish)
+          args=(--legacy publish --package-reader "$RUNNER_TEMP/catalog-metadata/PackageMetadata.dll")
           if [[ "$NO_DISCOVERY" == "true" ]]; then args+=(--no-discovery); fi
           python3 -B tools/central_catalog.py "${args[@]}"
           printf '### Central catalog scan\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"

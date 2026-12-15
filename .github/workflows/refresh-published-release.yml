@@ -36,6 +36,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+      - name: Build static package metadata reader
+        run: dotnet build tools/PackageMetadata/PackageMetadata.csproj -c Release -o "$RUNNER_TEMP/catalog-metadata"
       - name: Validate release and refresh one repository
         id: scan
         env:
@@ -44,7 +46,7 @@ jobs:
           RELEASE_ID: ${{ inputs.release_id }}
           REPLAY_ID: ${{ inputs.replay_id }}
         run: |
-          args=(--no-discovery --only-repository "$TARGET_REPOSITORY" --release-event-id "$RELEASE_ID" --legacy publish --budget 5)
+          args=(--no-discovery --only-repository "$TARGET_REPOSITORY" --release-event-id "$RELEASE_ID" --legacy publish --budget 5 --package-reader "$RUNNER_TEMP/catalog-metadata/PackageMetadata.dll")
           if [[ -n "$REPLAY_ID" ]]; then args+=(--replay-id "$REPLAY_ID"); fi
           python3 -B tools/central_catalog.py "${args[@]}"
           jq -r '.releaseEvent | "changed=\(.duplicate|not)\nchannel=\(.channel)\nrelease_published_at=\(.releasePublishedAt)"'             .central-catalog-cache/last-run.json >> "$GITHUB_OUTPUT"
