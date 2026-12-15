@@ -817,7 +817,7 @@ def main():
             collection_doc, legacy_previous, discovery, policy, shared_releases
         )
         legacy_report = projection.audit(collection_doc, legacy_previous, owned, extended, owned_valid)
-        community_metadata.project_collection(owned, publisher_results)
+        community_metadata.project_collection(owned, publisher_results, catalog)
         report_dir = work_cache / "legacy-preview"
         write(report_dir / "catalog.json", owned)
         write(report_dir / "extended-community.json", extended, limit=2 * 1024 * 1024)

@@ -58,7 +58,10 @@ def apply(catalog, community, own, overrides=None):
                 continue
             game = tested.get("tldversion" if owned else "tld")
             loader = tested.get("mlversion" if owned else "ml")
-            if not all(isinstance(v, str) and VERSION.fullmatch(v) for v in (game, loader)):
+            if not isinstance(game, str) or not VERSION.fullmatch(game):
+                continue
+            if loader is not None and (not isinstance(loader, str) or
+                                       (loader.strip() and not VERSION.fullmatch(loader))):
                 continue
             override = (overrides or {}).get(identity)
             broken = isinstance(override, dict) and override.get("broken") is True
@@ -72,11 +75,42 @@ def apply(catalog, community, own, overrides=None):
     return compatibility
 
 
-def project_collection(doc, records):
-    for mod in doc["mods"]:
+def project_collection(doc, records, catalog=None):
+    # Legacy Managers continue reading only the stable list.
+    if catalog is not None:
+        previews = []
+        seen = {(row["repository"].removeprefix("https://github.com/").lower(), row["asset"].casefold())
+                for row in doc["mods"]}
+        for row in catalog["mods"]:
+            channels = row.get("channels") or {}
+            preview = channels.get("prerelease")
+            if (row.get("metadataSource") != OWN_SOURCE or row.get("status") != "matched" or
+                    channels.get("stable") or not isinstance(preview, dict)):
+                continue
+            asset = preview.get("asset") or {}
+            tag, name, digest = preview.get("tag"), asset.get("name"), asset.get("sha256")
+            if (not isinstance(tag, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}", tag) or
+                    not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,125}\.(dll|zip)", name, re.I) or
+                    not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest)):
+                continue
+            key = (row["repository"], name.casefold())
+            if key in seen:
+                continue
+            seen.add(key)
+            previews.append({"id": row["id"], "name": row["name"], "author": row["author"],
+                             "repository": "https://github.com/" + row["repository"], "asset": name,
+                             "tag": tag, "version": preview["version"], "sha256": digest,
+                             "dependencies": row.get("dependencies", [])})
+        if previews or "prereleaseMods" in doc:
+            doc["prereleaseMods"] = previews
+    for mod in doc["mods"] + doc.get("prereleaseMods", []):
         key = (mod["repository"].removeprefix("https://github.com/").lower(),
                mod["asset"].casefold(), mod["version"])
         record = records.get(key)
         if record:
             mod.update(testedVersion=record["version"], testedGame=record["game"],
-                       testedLoader=record["loader"], testedStatus=record["status"])
+                       testedStatus=record["status"])
+            if record["loader"]:
+                mod["testedLoader"] = record["loader"]
+            else:
+                mod.pop("testedLoader", None)
