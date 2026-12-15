@@ -35,7 +35,7 @@ def index(groups, repeated, identity):
     return result
 
 
-def reconcile(previous, incoming, pending, to_selector, identity):
+def reconcile(previous, incoming, pending, to_selector, identity, protect=lambda row: False):
     """A failed pull leaves both the accepted snapshot and pending removals intact."""
     stats = {"added": 0, "updated": 0, "pendingRemoval": len(pending), "removed": 0}
     try:
@@ -43,6 +43,8 @@ def reconcile(previous, incoming, pending, to_selector, identity):
         old_groups = group(previous) if previous else {}
         repeated = {name for groups in (old_groups, current_groups)
                     for name, rows in groups.items() if len(rows) > 1}
+        repeated.update(name for name in old_groups.keys() & current_groups.keys()
+                        if any(protect(row) for row in old_groups[name]))
         current = index(current_groups, repeated, identity)
         old = index(old_groups, repeated, identity)
         missing = old.keys() - current.keys()
@@ -57,13 +59,15 @@ def reconcile(previous, incoming, pending, to_selector, identity):
     except (TypeError, ValueError) as error:
         return None, pending, [], {**stats, "reason": str(error)}
 
-    removed = sorted(missing & set(pending))
-    next_pending = sorted(missing - set(pending))
-    accepted = [*current.values(), *(old[key] for key in next_pending)]
+    retained = {key for key in missing if protect(old[key])}
+    eligible = missing - retained
+    removed = sorted(eligible & set(pending))
+    next_pending = sorted(eligible - set(pending))
+    accepted = [*current.values(), *(old[key] for key in sorted(retained | set(next_pending)))]
     accepted.sort(key=lambda row: (row.get("DisplayName") or row["Name"]).casefold())
     return accepted, next_pending, [old[key] for key in removed], {
         "added": len(current.keys() - old.keys()),
         "updated": sum(current[key] != old[key] for key in old.keys() & current.keys()),
         "pendingRemoval": len(next_pending), "removed": len(removed),
-        "repeatedNames": len(repeated), "duplicateRowsCollapsed": len(incoming) - len(current),
+        "retainedProtected": len(retained), "repeatedNames": len(repeated), "duplicateRowsCollapsed": len(incoming) - len(current),
     }

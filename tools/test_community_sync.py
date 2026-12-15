@@ -97,6 +97,61 @@ class CommunitySyncTests(unittest.TestCase):
         self.assertNotIn("communityInactive", next(item for item in master if item["name"] == "Second"))
         self.assertEqual(["First.dll"], first["assetSelectors"])
 
+    def test_protection_uses_canonical_owner_or_explicit_registry_flag(self):
+        owner = row("Owned")
+        owner.update(ModUrl="https://github.com/GiZlIkOdLaR/owned",
+                     Download="https://github.com/GiZlIkOdLaR/owned/releases/download/v1.0.0/Owned.dll",
+                     Author="Different display name")
+        impersonator = row("Impersonator")
+        impersonator.update(Author="gizlikodlar", protected=True)
+        third_party = row("ThirdParty")
+        old = [*self.old, owner, impersonator, third_party]
+        master = catalog.sync_registry([], [], old, [])
+        owned = next(item for item in master if item["name"] == "Owned")
+        owned.update(protected=False, communityInactive=True)
+        explicit = next(item for item in master if item["name"] == "ThirdParty")
+        explicit.update(protected=True, communityInactive=True, assetSelectors=["ThirdParty.dll"],
+                        repositoryAliases=["previous-owner/thirdparty"])
+        fake = next(item for item in master if item["name"] == "Impersonator")
+        self.assertTrue(catalog.registry_protected(owned))
+        self.assertTrue(catalog.registry_protected(explicit))
+        self.assertFalse(catalog.registry_protected(fake))
+
+        def protected(raw):
+            return catalog.protected_community_row(master, raw)
+
+        source = [*self.old, owner, third_party]
+        accepted, pending, removed, _ = community.reconcile(
+            old, source, [], catalog.community_mod, catalog.community_disambiguator, protected)
+        accepted, pending, removed, _ = community.reconcile(
+            accepted, source, pending, catalog.community_mod, catalog.community_disambiguator, protected)
+        self.assertEqual([impersonator], removed)
+        catalog.sync_registry(master, [], accepted, removed)
+        self.assertNotIn("communityInactive", owned)
+        self.assertNotIn("communityInactive", explicit)
+        self.assertTrue(fake["communityInactive"])
+        self.assertEqual(["ThirdParty.dll"], explicit["assetSelectors"])
+        self.assertEqual(["previous-owner/thirdparty"], explicit["repositoryAliases"])
+
+        # An unlisted protected entry still participates in both release channels.
+        new = release("v1.1.0", "Owned.dll", repo="gizlikodlar/owned")
+        beta = release("v1.2.0-beta", "Owned.dll", preview=True, repo="gizlikodlar/owned")
+        result, _, _ = catalog.publish([owned], {}, OfflineUpstream([new, beta]))
+        channels = result["mods"][0]["channels"]
+        self.assertEqual("1.1.0", channels["stable"]["version"])
+        self.assertEqual("1.2.0-beta", channels["prerelease"]["version"])
+
+    def test_legacy_keeps_protected_rows_missing_from_upstream(self):
+        rows = [*self.old, row("Protected")]
+        master = catalog.sync_registry([], [], rows, [])
+        target = next(entry for entry in master if entry["name"] == "Protected")
+        target["protected"] = True
+        accepted, pending, removed, report = community.reconcile(
+            rows, self.old, ["protected"], catalog.community_mod, catalog.community_disambiguator,
+            lambda raw: catalog.protected_community_row(master, raw))
+        self.assertEqual(26, len(accepted))
+        self.assertEqual(([], [], 1), (pending, removed, report["retainedProtected"]))
+
     def test_unchanged_scan_does_not_bump_public_timestamps(self):
         master = catalog.sync_registry([], [], [row("Example")], [])
         client = OfflineUpstream([release("v1.0.0", "Example.dll", repo="qa-owner/example")])

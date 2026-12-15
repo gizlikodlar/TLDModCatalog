@@ -133,3 +133,14 @@ catalogue write queue and check out the latest main before updating. The
 targeted workflow scans only its repository and does not change discovery
 state. Manager Catalog Only refreshes use the public unified JSON over HTTPS
 and do not spend GitHub REST quota.
+
+
+#### Protecting a catalogue entry from retirement
+
+Entries whose canonical GitHub repository is owned by `gizlikodlar` are
+protected automatically. The owner comes from the repository path, independently
+of the developer display name. To protect a specific entry from another owner,
+set `"protected": true` on that entry in `mod-registry.json`. Publisher
+collection and custom entries retain their existing protection. Protected
+entries stay active if tldmods.net stops listing them, and the same scheduled
+scan continues to track their stable and prerelease releases.

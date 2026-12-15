@@ -174,9 +174,27 @@ def registry_matches(master, item):
             (not row["asset"] or not asset or repo in row.get("repositoryAliases", []))]
 
 
+def registry_protected(row):
+    owner = (row.get("repository") or "").partition("/")[0].casefold()
+    return row.get("protected") is True or owner == "gizlikodlar" or set(row["origins"]) != {"community"}
+
+
+def protected_community_row(master, raw):
+    item = community_mod(raw)
+    if item is None:
+        return False
+    matches = registry_matches(master, item)
+    if matches:
+        return any(registry_protected(row) for row in matches)
+    return registry_protected(item)
+
+
 def sync_registry(master, collection, accepted, removed):
     prior = list(master)
     master = merge(master, (owned_mod(mod) for mod in collection))
+    for row in master:
+        if registry_protected(row):
+            row.pop("communityInactive", None)
     if accepted is None:
         return master
     candidates = [item for row in accepted if (item := community_mod(row))]
@@ -188,7 +206,7 @@ def sync_registry(master, collection, accepted, removed):
     for raw in removed:
         item = community_mod(raw)
         matches = registry_matches(prior, item) if item else []
-        if len(matches) == 1 and matches[0]["id"] not in present and set(matches[0]["origins"]) == {"community"}:
+        if len(matches) == 1 and matches[0]["id"] not in present and not registry_protected(matches[0]):
             matches[0]["communityInactive"] = True
     return master
 
@@ -757,13 +775,13 @@ def main():
     if not args.no_discovery and not scope and args.legacy == "publish":
         discovery, pending, removed, stats = community_sync.reconcile(
             legacy_previous.get("community", []), client.fetch(DISCOVERY), pending,
-            community_mod, community_disambiguator)
+            community_mod, community_disambiguator, lambda row: protected_community_row(master, row))
     if not master and discovery is None:
         parser.error("The first run requires an upstream discovery snapshot")
     if not scope:
         master = sync_registry(master, collection, discovery, removed if discovery is not None else [])
     previous = read(out_file, {})
-    active = [mod for mod in master if not mod.get("communityInactive") or set(mod["origins"]) != {"community"}]
+    active = [mod for mod in master if not mod.get("communityInactive") or registry_protected(mod)]
     catalog, scanned, next_repo = publish(active, previous, client, scope or None, cursor.get("nextRepository"))
     event = None
     if args.release_event_id is not None:
