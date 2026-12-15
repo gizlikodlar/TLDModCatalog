@@ -32,6 +32,40 @@ def utc():
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
 
+def next_catalog_sync(now, workflow):
+    """Read the daily UTC schedule from the workflow rather than duplicating it."""
+    schedules = re.findall(r"(?m)^\s*- cron:\s*['\"]([^'\"]+)['\"]\s*$", workflow)
+    slots = []
+    for schedule in schedules:
+        match = re.fullmatch(r"(\d{1,2}) (\*|\d{1,2}(?:-\d{1,2})?)(?:/(\d{1,2}))? \* \* \*", schedule)
+        if not match:
+            raise ValueError("Unsupported unified catalog cron schedule")
+        minute, hours, step = match.groups()
+        hour_range = [0, 23] if hours == "*" else list(map(int, hours.split("-")))
+        start, end = hour_range[0], hour_range[-1]
+        if int(minute) > 59 or not start <= end <= 23 or step == "0":
+            raise ValueError("Invalid unified catalog cron schedule")
+        slots.extend((hour, int(minute)) for hour in range(start, end + 1, int(step or 1)))
+    if not slots:
+        raise ValueError("Missing unified catalog cron schedule")
+    now = now.astimezone(dt.timezone.utc)
+    today = [now.replace(hour=hour, minute=minute, second=0, microsecond=0) for hour, minute in sorted(slots)]
+    return next((slot for slot in today if slot > now), today[0] + dt.timedelta(days=1))
+
+
+def record_catalog_sync(catalog, previous, now, workflow, targeted):
+    old = previous.get("sync", {})
+    if targeted and catalog.get("mods") == previous.get("mods"):
+        if old:
+            catalog["sync"] = old
+        return
+    catalog["sync"] = {
+        "lastSuccessfulUpdate": now.isoformat(timespec="seconds"),
+        "nextScheduledSync": (old.get("nextScheduledSync") if targeted else None)
+        or next_catalog_sync(now, workflow).isoformat(timespec="seconds"),
+    }
+
+
 def read(path, default):
     return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else default
 
@@ -849,6 +883,9 @@ def main():
         catalog = previous
     if not catalog["mods"] or len({row["id"] for row in catalog["mods"]}) != len(catalog["mods"]):
         raise ValueError("Unified catalog is empty or contains duplicate identities")
+    if not (event and event["duplicate"]):
+        workflow = (ROOT / ".github/workflows/refresh-unified-catalog.yml").read_text(encoding="utf-8")
+        record_catalog_sync(catalog, previous, dt.datetime.now(dt.timezone.utc), workflow, bool(scope))
     if not scope:
         write(master_file, {"schemaVersion": 1, "mods": master})
         if discovery is not None and (pending or state_path.exists()):

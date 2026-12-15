@@ -38,6 +38,28 @@ def release(tag, *names, draft=False, preview=False, repo="test-owner/weather"):
 
 
 class CentralCatalogTests(unittest.TestCase):
+    def test_catalog_sync_uses_workflow_schedule_and_rolls_over_midnight(self):
+        workflow = (catalog.ROOT / ".github/workflows/refresh-unified-catalog.yml").read_text(encoding="utf-8")
+        now = catalog.dt.datetime.fromisoformat("2026-12-15T23:37:00+00:00")
+        self.assertEqual("2026-12-16T01:37:00+00:00", catalog.next_catalog_sync(now, workflow).isoformat())
+        changed = "- cron: '11 4-20/4 * * *'"
+        self.assertEqual("2026-12-16T04:11:00+00:00", catalog.next_catalog_sync(now, changed).isoformat())
+
+    def test_targeted_publication_does_not_skip_an_overdue_scheduled_sync(self):
+        now = catalog.dt.datetime.fromisoformat("2026-12-15T16:00:00+00:00")
+        workflow = "- cron: '37 1-23/2 * * *'"
+        previous = {"mods": [1], "sync": {"lastSuccessfulUpdate": "2026-12-15T13:40:00+00:00",
+                                          "nextScheduledSync": "2026-12-15T15:37:00+00:00"}}
+        unchanged = {"mods": [1]}
+        catalog.record_catalog_sync(unchanged, previous, now, workflow, targeted=True)
+        self.assertEqual(previous, unchanged)
+        targeted = {"mods": [2]}
+        catalog.record_catalog_sync(targeted, previous, now, workflow, targeted=True)
+        self.assertEqual(previous["sync"]["nextScheduledSync"], targeted["sync"]["nextScheduledSync"])
+        self.assertEqual(now.isoformat(), targeted["sync"]["lastSuccessfulUpdate"])
+        catalog.record_catalog_sync(targeted, previous, now, workflow, targeted=False)
+        self.assertEqual("2026-12-15T17:37:00+00:00", targeted["sync"]["nextScheduledSync"])
+
     def test_release_event_only_reads_target_and_tracks_prerelease_separately(self):
         owned = catalog.owned_mod({"name":"Weather", "repository":"https://github.com/test-owner/weather",
                                     "asset":"WeatherTweaks.dll","version":"1.0.0"})
