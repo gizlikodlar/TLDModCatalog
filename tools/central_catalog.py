@@ -604,16 +604,52 @@ def publish(master, previous, client, only=None, resume=None):
         versions = observed_versions(mod, releases) if complete else {}
         rows.append({**public_mod, "repositoryId": repo_id, "status": status, "checkedAt": timestamp,
                      "channels": channels, "installationStatus": installation_status(mod, channels, status),
+                     **({"releaseTrigger": old["releaseTrigger"]} if old.get("releaseTrigger") else {}),
                      **({"observedGitHubVersions": versions} if versions else {})})
     rows.sort(key=lambda mod: (mod["repository"], mod["id"]))
     return {"schemaVersion": 1, "generatedAt": timestamp, "mods": rows}, repositories, next_repo
 
+
+def apply_release_event(previous, catalog, scans, repository, release_id, replay_id):
+    scan = scans.get(repository)
+    if not scan or not scan[2]:
+        raise ValueError("Release event repository could not be verified")
+    releases = [entry for entry in scan[1] if entry.get("id") == release_id and entry.get("draft") is False]
+    if len(releases) != 1:
+        raise ValueError("Release event does not identify a published release in this repository")
+    release = releases[0]
+    parsed = tag_parts(release["tag_name"])
+    channel = "prerelease" if release.get("prerelease") or (parsed and not parsed[2][1]) else "stable"
+    rows = [row for row in catalog["mods"] if row["repository"] == repository and row.get("repositoryId") == scan[0]]
+    if not rows or any(row["status"] == "repository_unverified" for row in rows):
+        raise ValueError("Release event repository no longer matches the catalog identity")
+    previous_rows = {row["id"]: row for row in previous["mods"]}
+    event = {"repository": repository, "releaseId": release_id, "channel": channel,
+             "tag": release["tag_name"], "releasePublishedAt": release["published_at"],
+             **({"replayId": replay_id} if replay_id else {})}
+    receipt_key = f"replay-{channel}" if replay_id else channel
+    matching = [row for row in rows if (row["channels"].get(channel) or {}).get("releaseId") == release_id]
+    if not matching:
+        if any(row["channels"].get(channel) for row in rows):
+            return {**event, "duplicate": True, "superseded": True}
+        raise ValueError("Published release has no verified catalog asset in its declared channel")
+    if all((previous_rows.get(row["id"], {}).get("releaseTrigger") or {}).get(receipt_key) == event
+           for row in matching):
+        comparable = ("channels", "status", "installationStatus")
+        if all(all(row.get(key) == previous_rows[row["id"]].get(key) for key in comparable)
+               for row in matching):
+            return {**event, "duplicate": True}
+    for row in matching:
+        row["releaseTrigger"] = {**row.get("releaseTrigger", {}), receipt_key: event}
+    return {**event, "duplicate": False}
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", type=Path, default=ROOT)
     parser.add_argument("--no-discovery", action="store_true")
     parser.add_argument("--only-repository", action="append")
+    parser.add_argument("--release-event-id", type=int)
+    parser.add_argument("--replay-id")
     parser.add_argument("--budget", type=int, default=860)
     parser.add_argument("--legacy", choices=("shadow", "publish"))
     args = parser.parse_args()
@@ -637,19 +673,33 @@ def main():
     master = read(master_file, {"mods": []})["mods"]
     collection_doc = read(end / "catalog.json", {"mods": []})
     collection = collection_doc["mods"]
-    discovery = None if args.no_discovery else client.fetch(DISCOVERY)
+    scope = set(args.only_repository or [])
+    if args.release_event_id is not None:
+        if len(scope) != 1 or args.release_event_id <= 0:
+            parser.error("A release event requires one repository and a positive release ID")
+        owned_repositories = {mod["repository"] for mod in master if "collection" in mod["origins"]}
+        if not scope <= owned_repositories:
+            parser.error("Release event repository is not in the publisher collection")
+    if args.replay_id and (args.release_event_id is None or not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", args.replay_id)):
+        parser.error("A replay requires a validated release event and replay ID")
+    discovery = None if args.no_discovery or scope else client.fetch(DISCOVERY)
     if (not isinstance(discovery, list) or not discovery or len(discovery) > 5000 or
             any(not isinstance(item, dict) for item in discovery)):
         discovery = None
     if not master and discovery is None:
         parser.error("The first run requires an upstream discovery snapshot")
-    master = merge(master, [*(owned_mod(mod) for mod in collection),
-                           *(community_mod(mod) for mod in discovery or [])])
-    write(master_file, {"schemaVersion": 1, "mods": master})
+    if not scope:
+        master = merge(master, [*(owned_mod(mod) for mod in collection),
+                               *(community_mod(mod) for mod in discovery or [])])
+        write(master_file, {"schemaVersion": 1, "mods": master})
     previous = read(out_file, {})
     catalog, scanned, next_repo = publish(master, previous, client,
-                                          set(args.only_repository) if args.only_repository else None,
+                                          scope or None,
                                           cursor.get("nextRepository"))
+    event = None
+    if args.release_event_id is not None:
+        event = apply_release_event(previous, catalog, scanned, next(iter(scope)),
+                                    args.release_event_id, args.replay_id)
     registry_verified = sum(value is not None for value in scanned.values())
     legacy_report = None
     if args.legacy and any(scanned.values()):
@@ -662,6 +712,8 @@ def main():
         def shared_releases(repo):
             # The legacy schemas still use upstream repository URLs. Reuse canonical
             # responses only when the requested URL identity actually matches.
+            if scope and repo not in scope:
+                return None
             if repo not in scanned and not client.stopped and client.requests < client.budget:
                 scanned[repo] = scan_repo(repo, client)
             result = scanned.get(repo)
@@ -674,14 +726,18 @@ def main():
         report_dir = work_cache / "legacy-preview"
         write(report_dir / "catalog.json", owned)
         write(report_dir / "extended-community.json", extended, limit=2 * 1024 * 1024)
-        if args.legacy == "publish":
-            write(end / "catalog.json", owned)
-            write(legacy_path, extended, limit=2 * 1024 * 1024)
+        if args.legacy == "publish" and not (event and event["duplicate"]):
+            if not scope or owned != collection_doc:
+                write(end / "catalog.json", owned)
+            if not scope or extended != legacy_previous:
+                write(legacy_path, extended, limit=2 * 1024 * 1024)
     write(cache_file, client.cache, limit=64 * 1024 * 1024)
     if args.only_repository is None:
         write(cursor_file, {"nextRepository": next_repo, "retryAt": client.retry_at})
     if not any(scanned.values()):
         raise RuntimeError("No GitHub repository could be verified. Existing catalog was retained.")
+    if event and event["duplicate"]:
+        catalog = previous
     size = write(out_file, catalog)
     counts = {}
     for row in catalog["mods"]:
@@ -689,14 +745,14 @@ def main():
     report = {"mods": len(master), "repositories": len({row["repository"] for row in master}),
               "scanned": len(scanned), "verifiedRepositories": sum(value is not None for value in scanned.values()),
               "verifiedRegistryRepositories": registry_verified,
-              "discovery": "disabled" if args.no_discovery else "available" if discovery is not None else "unavailable",
+              "discovery": "disabled" if args.no_discovery or scope else "available" if discovery is not None else "unavailable",
               "requests": client.requests, "notModified": client.not_modified, "failures": client.failures,
               "deferred": client.deferred, "limit": client.limit, "firstUsed": client.first_used,
               "lastUsed": client.last_used, "remaining": client.remaining, "statuses": counts,
               "seconds": round(time.monotonic() - start, 2), "jsonBytes": size, "nextRepository": next_repo,
               "restoredCacheEntries": restored_cache_entries, "savedCacheEntries": len(client.cache),
               "conditionalRequests": client.conditionals, "etagResponses": client.etags_received,
-              "unchangedEtagsOnFreshResponses": client.etags_unchanged, "legacyProjection": legacy_report}
+              "unchangedEtagsOnFreshResponses": client.etags_unchanged, "legacyProjection": legacy_report, "releaseEvent": event, "scannedRepositories": sorted(scanned) if scope else None}
     write(work_cache / "last-run.json", report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

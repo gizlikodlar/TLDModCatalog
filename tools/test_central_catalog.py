@@ -38,6 +38,28 @@ def release(tag, *names, draft=False, preview=False, repo="test-owner/weather"):
 
 
 class CentralCatalogTests(unittest.TestCase):
+    def test_release_event_only_reads_target_and_tracks_prerelease_separately(self):
+        owned = catalog.owned_mod({"name":"Weather", "repository":"https://github.com/test-owner/weather",
+                                    "asset":"WeatherTweaks.dll","version":"1.0.0"})
+        other = mod("Night", "Night.dll")
+        other["repository"] = "test-owner/night"
+        master = catalog.merge([], [owned, other])
+        stable = release("v1.0.0", "WeatherTweaks.dll")
+        preview = release("v1.1.0-beta", "WeatherTweaks.dll", preview=True)
+        preview["id"] = 11
+        previous = {"mods":[{**row,"channels":{}} for row in master]}
+        server = OfflineUpstream([stable, preview])
+        result, scanned, _ = catalog.publish(master, previous, server, {"test-owner/weather"})
+        self.assertEqual({"test-owner/weather"}, set(scanned))
+        self.assertEqual(2, server.requests)
+        event = catalog.apply_release_event(previous, result, scanned, "test-owner/weather", 11, None)
+        self.assertEqual("prerelease", event["channel"])
+        staged = next(row for row in result["mods"] if row["repository"] == "test-owner/weather")
+        self.assertEqual("1.0.0", staged["channels"]["stable"]["version"])
+        repeated, scans, _ = catalog.publish(master, result, server, {"test-owner/weather"})
+        self.assertTrue(catalog.apply_release_event(result, repeated, scans, "test-owner/weather", 11, None)["duplicate"])
+        with self.assertRaises(ValueError):
+            catalog.apply_release_event(result, repeated, scans, "test-owner/weather", 777, None)
     def test_catalog_checksum_requires_reviewed_release_asset_and_version(self):
         target = mod()
         item = release("Latest", target["asset"])

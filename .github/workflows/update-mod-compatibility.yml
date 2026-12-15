@@ -26,7 +26,7 @@ permissions:
   contents: write
 concurrency:
   group: refresh-catalog
-  cancel-in-progress: false
+  queue: max
 jobs:
   update:
     if: github.ref == 'refs/heads/main'
