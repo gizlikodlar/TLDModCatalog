@@ -469,6 +469,13 @@ def choose(mod, releases, complete, repository_id=None):
                      "otherAssets": possible_components,
                      "packageMembership": "requiresReview" if possible_components or
                      len(assets) != len(release.get("assets", [])) else "singleReleaseAsset"}
+        # Static identity evidence only applies to the exact archive it was reviewed against.
+        reviews = [review for review in mod.get("verifiedIdentities", [])
+                   if (review["tag"] == tag and review["asset"] == selected["name"] and
+                       selected["sha256"] and review["sha256"] == selected["sha256"])]
+        if len(reviews) == 1:
+            candidate.update(identity=reviews[0]["identity"], version=reviews[0]["version"],
+                             versionSource="melonInfo")
         candidates[channel].append((order, release.get("published_at") or "", candidate))
     ambiguous = False
     inconsistent_order = False
@@ -571,7 +578,7 @@ def publish(master, previous, client, only=None, resume=None):
     next_repo = None
     for mod in ordered:
         public_mod = {key: value for key, value in mod.items() if key not in
-                      {"verifiedPackages", "unattestedObservations", "assetSelectors", "repositoryAliases", "excludedLegacyTags"}}
+                      {"verifiedPackages", "verifiedIdentities", "unattestedObservations", "assetSelectors", "repositoryAliases", "excludedLegacyTags"}}
         repo = mod["repository"]
         old = by_id.get(mod["id"], {})
         if only is not None and repo not in only:

@@ -60,6 +60,23 @@ class CentralCatalogTests(unittest.TestCase):
         self.assertTrue(catalog.apply_release_event(result, repeated, scans, "test-owner/weather", 11, None)["duplicate"])
         with self.assertRaises(ValueError):
             catalog.apply_release_event(result, repeated, scans, "test-owner/weather", 777, None)
+    def test_verified_identity_is_scoped_to_release_asset_digest(self):
+        target = mod(asset="WeatherPack.zip")
+        target["verifiedIdentities"] = [{
+            "tag": "v1.0.0", "asset": "WeatherPack.zip", "sha256": "a" * 64,
+            "identity": {"name": "WinterWeather", "assembly": "WinterWeather", "author": "Test_Publisher"},
+            "version": "1.0.0",
+        }]
+        same = release("v1.0.0", "WeatherPack.zip")
+        candidate = catalog.choose(target, [same], True)[0]["stable"]
+        self.assertEqual("WinterWeather", candidate["identity"]["name"])
+        same["assets"][0]["digest"] = "sha256:" + "b" * 64
+        self.assertNotIn("identity", catalog.choose(target, [same], True)[0]["stable"])
+        newer = release("v1.1.0", "WeatherPack.zip")
+        candidate = catalog.choose(target, [newer], True)[0]["stable"]
+        self.assertEqual("1.1.0", candidate["version"])
+        self.assertNotIn("identity", candidate)
+
     def test_catalog_checksum_requires_reviewed_release_asset_and_version(self):
         target = mod()
         item = release("Latest", target["asset"])
