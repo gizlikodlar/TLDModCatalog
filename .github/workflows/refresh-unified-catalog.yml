@@ -53,6 +53,7 @@ jobs:
       - name: Publish registry and unified catalog
         run: |
           git add -- mod-registry.json unified-catalog.json catalog.json extended-community.json
+          if [[ -f community-sync.json ]]; then git add -- community-sync.json; fi
           git diff --cached --quiet && exit 0
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'

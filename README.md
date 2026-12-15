@@ -102,3 +102,34 @@ The unified catalog separates `publisherSha256`, `githubAssetDigest`, and `catal
 A catalog review binds the locally calculated digest to the canonical GitHub repository ID, release ID, asset ID, size, and asset update timestamp. Each required companion asset is bound and hashed individually. A changed pin or disagreement with a published digest makes the release require new review. At download time, consumers must still hash every file and reject a mismatch even if release metadata appears unchanged. New release bytes require static inspection before a new local digest is recorded.
 
 `installationStatus: catalogReady` means the catalog has a reviewed version and package plan. The current Manager has not been integrated with these fields. Runtime compatibility, dependencies, user consent, and transaction safety still belong to the Manager.
+
+### Automatic discovery, retirement, and publication
+
+The **Refresh independent mod catalog** workflow runs every two hours. It
+validates the full tldmods.net response and compares it with the last accepted
+community snapshot. It adds new entries and refreshes community metadata, then
+scans GitHub releases with the existing shared repository cache. Stable and
+prerelease channels stay separate. The publisher collection, custom entries,
+registry aliases, asset selectors, and verified package evidence are retained.
+
+An upstream entry is retired after it is missing from two consecutive accepted
+snapshots. The first absence is stored in `community-sync.json` and the entry
+remains active. Failed pulls are ignored when counting accepted snapshots.
+Reappearance clears the pending absence or restores the original registry ID.
+Retired community-only records remain in the registry so verified evidence and
+identity are retained. Retirement changes catalogue visibility only. It does
+not remove installed mods.
+
+An unavailable, empty, malformed, or suspiciously incomplete upstream response
+leaves the last accepted community snapshot in place. The scanner continues
+updating releases for known repositories. A snapshot that loses more than 5%
+of the old entries, with an absolute ceiling of 20 and a minimum allowance
+of one, is rejected even if it includes replacement entries.
+
+The workflow validates and publishes the unified and legacy feeds in the same
+Git commit. Runs that only revalidate unchanged data do not create a commit.
+Scheduled, targeted release, and compatibility writes share the existing
+catalogue write queue and check out the latest main before updating. The
+targeted workflow scans only its repository and does not change discovery
+state. Manager Catalog Only refreshes use the public unified JSON over HTTPS
+and do not spend GitHub REST quota.

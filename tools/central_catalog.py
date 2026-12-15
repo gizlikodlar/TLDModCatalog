@@ -8,6 +8,8 @@ import re
 import tempfile
 import time
 import uuid
+
+import community_sync
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
@@ -153,22 +155,60 @@ def merge_compatibility(previous, incoming):
     return list(records.values())
 
 
+def registry_matches(master, item):
+    repo, name, asset = item["repository"], item["name"], item["asset"]
+    family = asset_family(asset, item["seedVersion"])
+    same_repo = [row for row in master if row["repository"] == repo or repo in row.get("repositoryAliases", [])]
+    exact = [row for row in same_repo if row["tagPrefix"] == item["tagPrefix"] and family and
+             asset_family(row["asset"], row["seedVersion"]) == family]
+    if exact:
+        return exact
+    return [row for row in same_repo if folded(row["name"]) == folded(name) and
+            (not row["asset"] or not asset or repo in row.get("repositoryAliases", []))]
+
+
+def sync_registry(master, collection, accepted, removed):
+    prior = list(master)
+    master = merge(master, (owned_mod(mod) for mod in collection))
+    if accepted is None:
+        return master
+    candidates = [item for row in accepted if (item := community_mod(row))]
+    master = merge(master, candidates)
+    present = {row["id"] for item in candidates for row in registry_matches(master, item)}
+    for row in master:
+        if row["id"] in present:
+            row.pop("communityInactive", None)
+    for raw in removed:
+        item = community_mod(raw)
+        matches = registry_matches(prior, item) if item else []
+        if len(matches) == 1 and matches[0]["id"] not in present and set(matches[0]["origins"]) == {"community"}:
+            matches[0]["communityInactive"] = True
+    return master
+
+
 def merge(master, candidates):
     for item in (candidate for candidate in candidates if candidate is not None):
         repo, name, asset = item["repository"], item["name"], item["asset"]
         family = asset_family(asset, item["seedVersion"])
-        same_repo = [existing for existing in master if existing["repository"] == repo or repo in existing.get("repositoryAliases", [])]
-        matches = [existing for existing in same_repo if
-                   existing["tagPrefix"] == item["tagPrefix"] and family and
-                   asset_family(existing["asset"], existing["seedVersion"]) == family]
-        if len(matches) != 1:
-            matches = [existing for existing in same_repo if folded(existing["name"]) == folded(name)
-                       and (not existing["asset"] or not asset or repo in existing.get("repositoryAliases", []))]
+        matches = registry_matches(master, item)
+        if len(matches) > 1:
+            continue
         if len(matches) == 1:
             existing = matches[0]
             previous = existing.get("compatibility") or {}
-            existing["compatibilityHistory"] = merge_compatibility(existing, item)
-            if not existing["asset"] and asset and not existing.get("verifiedPackages"):
+            history = merge_compatibility(existing, item)
+            if history or "compatibilityHistory" in existing:
+                existing["compatibilityHistory"] = history
+            protected = any(existing.get(key) for key in (
+                "verifiedPackages", "verifiedIdentities", "assetSelectors", "repositoryAliases",
+                "verifiedRepositoryId", "excludedLegacyTags", "unattestedObservations"))
+            upstream_only = set(existing["origins"]) == {"community"} and item["origins"] == ["community"]
+            if upstream_only and not protected:
+                for key in ("name", "author"):
+                    existing[key] = item[key]
+            if asset and not protected and (not existing["asset"] or
+                    upstream_only and existing["tagPrefix"] == item["tagPrefix"] and
+                    asset_family(existing["asset"], existing["seedVersion"]) == family):
                 for key in ("asset", "seedTag", "tagPrefix", "seedVersion", "separateVersion"):
                     existing[key] = item[key]
             existing["origins"] = sorted(set(existing["origins"] + item["origins"]))
@@ -176,10 +216,11 @@ def merge(master, candidates):
             incoming_version = tag_parts((item.get("compatibility") or {}).get("version"))
             older_publisher_record = (previous.get("source") == "publisher" and previous_version and
                                       (not incoming_version or incoming_version[2] < previous_version[2]))
-            if (not existing.get("verifiedPackages") or previous.get("version") == (item.get("compatibility") or {}).get("version")) and (
+            if (not protected or previous.get("version") == (item.get("compatibility") or {}).get("version")) and (
                     previous.get("source") != "publisher" or ("collection" in item["origins"] and not older_publisher_record)):
                 existing["compatibility"] = item["compatibility"]
-                existing["dependencies"] = item["dependencies"]
+                if not protected or item["origins"] == ["collection"]:
+                    existing["dependencies"] = item["dependencies"]
             continue
         seed = f"tldmodcatalog:{repo}|{item['tagPrefix']}|{family or folded(name)}"
         item["id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
@@ -596,7 +637,10 @@ def publish(master, previous, client, only=None, resume=None):
             repositories[repo] = scan_repo(repo, client)
         scan = repositories[repo]
         expected_repository_id = mod.get("verifiedRepositoryId") or old.get("repositoryId")
-        if scan is None or (expected_repository_id and expected_repository_id != scan[0]):
+        if scan and not scan[2] and old:
+            rows.append(old)
+            continue
+        if not scan or not scan[2] or (expected_repository_id and expected_repository_id != scan[0]):
             rows.append({**public_mod, "repositoryId": old.get("repositoryId"), "status": "repository_unverified",
                          "checkedAt": old.get("checkedAt"), "channels": old.get("channels", {})})
             continue
@@ -614,7 +658,14 @@ def publish(master, previous, client, only=None, resume=None):
                      **({"releaseTrigger": old["releaseTrigger"]} if old.get("releaseTrigger") else {}),
                      **({"observedGitHubVersions": versions} if versions else {})})
     rows.sort(key=lambda mod: (mod["repository"], mod["id"]))
-    return {"schemaVersion": 1, "generatedAt": timestamp, "mods": rows}, repositories, next_repo
+    for row in rows:
+        old = by_id.get(row["id"])
+        if old and {k: v for k, v in row.items() if k != "checkedAt"} == {
+                k: v for k, v in old.items() if k != "checkedAt"}:
+            row["checkedAt"] = old.get("checkedAt")
+    return {"schemaVersion": 1,
+            "generatedAt": previous.get("generatedAt", timestamp) if rows == previous.get("mods") else timestamp,
+            "mods": rows}, repositories, next_repo
 
 
 def apply_release_event(previous, catalog, scans, repository, release_id, replay_id):
@@ -689,20 +740,23 @@ def main():
             parser.error("Release event repository is not in the publisher collection")
     if args.replay_id and (args.release_event_id is None or not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", args.replay_id)):
         parser.error("A replay requires a validated release event and replay ID")
-    discovery = None if args.no_discovery or scope else client.fetch(DISCOVERY)
-    if (not isinstance(discovery, list) or not discovery or len(discovery) > 5000 or
-            any(not isinstance(item, dict) for item in discovery)):
-        discovery = None
+    legacy_path = end / "extended-community.json"
+    legacy_previous = read(legacy_path, {})
+    state_path = end / "community-sync.json"
+    state = read(state_path, {"schemaVersion": 1, "pendingRemoval": []})
+    pending = state["pendingRemoval"]
+    stats = {"pendingRemoval": len(pending)}
+    discovery = None
+    if not args.no_discovery and not scope and args.legacy == "publish":
+        discovery, pending, removed, stats = community_sync.reconcile(
+            legacy_previous.get("community", []), client.fetch(DISCOVERY), pending, community_mod)
     if not master and discovery is None:
         parser.error("The first run requires an upstream discovery snapshot")
     if not scope:
-        master = merge(master, [*(owned_mod(mod) for mod in collection),
-                               *(community_mod(mod) for mod in discovery or [])])
-        write(master_file, {"schemaVersion": 1, "mods": master})
+        master = sync_registry(master, collection, discovery, removed if discovery is not None else [])
     previous = read(out_file, {})
-    catalog, scanned, next_repo = publish(master, previous, client,
-                                          scope or None,
-                                          cursor.get("nextRepository"))
+    active = [mod for mod in master if not mod.get("communityInactive") or set(mod["origins"]) != {"community"}]
+    catalog, scanned, next_repo = publish(active, previous, client, scope or None, cursor.get("nextRepository"))
     event = None
     if args.release_event_id is not None:
         event = apply_release_event(previous, catalog, scanned, next(iter(scope)),
@@ -712,8 +766,6 @@ def main():
     if args.legacy and any(scanned.values()):
         import legacy_catalog_projection as projection
         import refresh_extended
-        legacy_path = end / "extended-community.json"
-        legacy_previous = read(legacy_path, {})
         policy = client.fetch(refresh_extended.POLICY) if discovery is not None else None
 
         def shared_releases(repo):
@@ -745,6 +797,12 @@ def main():
         raise RuntimeError("No GitHub repository could be verified. Existing catalog was retained.")
     if event and event["duplicate"]:
         catalog = previous
+    if not catalog["mods"] or len({row["id"] for row in catalog["mods"]}) != len(catalog["mods"]):
+        raise ValueError("Unified catalog is empty or contains duplicate identities")
+    if not scope:
+        write(master_file, {"schemaVersion": 1, "mods": master})
+        if discovery is not None and (pending or state_path.exists()):
+            write(state_path, {"schemaVersion": 1, "pendingRemoval": pending})
     size = write(out_file, catalog)
     counts = {}
     for row in catalog["mods"]:
@@ -753,6 +811,7 @@ def main():
               "scanned": len(scanned), "verifiedRepositories": sum(value is not None for value in scanned.values()),
               "verifiedRegistryRepositories": registry_verified,
               "discovery": "disabled" if args.no_discovery or scope else "available" if discovery is not None else "unavailable",
+              "communitySync": stats, "activeMods": len(active),
               "requests": client.requests, "notModified": client.not_modified, "failures": client.failures,
               "deferred": client.deferred, "limit": client.limit, "firstUsed": client.first_used,
               "lastUsed": client.last_used, "remaining": client.remaining, "statuses": counts,
