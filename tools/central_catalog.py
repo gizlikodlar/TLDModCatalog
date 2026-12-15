@@ -193,6 +193,7 @@ class Client:
         self.cache, self.token, self.budget = cache, token, budget
         self.opener = build_opener(NoRedirect())
         self.requests = self.not_modified = self.failures = self.deferred = 0
+        self.conditionals = self.etags_received = self.etags_unchanged = 0
         self.remaining = None
         self.limit = None
         self.first_used = self.last_used = None
@@ -218,6 +219,7 @@ class Client:
                 "updated_at" not in asset for release in cached_assets for asset in release.get("assets", []))
             if etag and not old_release_cache:
                 headers["If-None-Match"] = etag
+                self.conditionals += 1
             self.requests += 1
         try:
             with self.opener.open(Request(url, headers=headers), timeout=18) as response:
@@ -229,7 +231,12 @@ class Client:
                 value = json.loads(data)
                 if github:
                     value = compact_api_value(value)
-                    self.cache[url] = {"etag": response.headers.get("ETag"), "value": value}
+                    response_etag = response.headers.get("ETag")
+                    if response_etag:
+                        self.etags_received += 1
+                        if response_etag == headers.get("If-None-Match"):
+                            self.etags_unchanged += 1
+                    self.cache[url] = {"etag": response_etag, "value": value}
                 return value
         except HTTPError as error:
             try:
@@ -624,6 +631,7 @@ def main():
         cache = read(cache_file, {})
     except (OSError, ValueError):
         cache = {}
+    restored_cache_entries = len(cache) if isinstance(cache, dict) else 0
     cursor = read(cursor_file, {})
     client = Client(cache if isinstance(cache, dict) else {}, token, args.budget, cursor.get("retryAt", 0))
     master = read(master_file, {"mods": []})["mods"]
@@ -642,6 +650,7 @@ def main():
     catalog, scanned, next_repo = publish(master, previous, client,
                                           set(args.only_repository) if args.only_repository else None,
                                           cursor.get("nextRepository"))
+    registry_verified = sum(value is not None for value in scanned.values())
     legacy_report = None
     if args.legacy and any(scanned.values()):
         import legacy_catalog_projection as projection
@@ -679,12 +688,15 @@ def main():
         counts[row["status"]] = counts.get(row["status"], 0) + 1
     report = {"mods": len(master), "repositories": len({row["repository"] for row in master}),
               "scanned": len(scanned), "verifiedRepositories": sum(value is not None for value in scanned.values()),
+              "verifiedRegistryRepositories": registry_verified,
               "discovery": "disabled" if args.no_discovery else "available" if discovery is not None else "unavailable",
               "requests": client.requests, "notModified": client.not_modified, "failures": client.failures,
               "deferred": client.deferred, "limit": client.limit, "firstUsed": client.first_used,
               "lastUsed": client.last_used, "remaining": client.remaining, "statuses": counts,
               "seconds": round(time.monotonic() - start, 2), "jsonBytes": size, "nextRepository": next_repo,
-              "restoredCacheEntries": len(cache), "legacyProjection": legacy_report}
+              "restoredCacheEntries": restored_cache_entries, "savedCacheEntries": len(client.cache),
+              "conditionalRequests": client.conditionals, "etagResponses": client.etags_received,
+              "unchangedEtagsOnFreshResponses": client.etags_unchanged, "legacyProjection": legacy_report}
     write(work_cache / "last-run.json", report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

@@ -2,6 +2,8 @@ name: Refresh independent mod catalog
 on:
   schedule:
     - cron: '37 1-23/2 * * *'
+  repository_dispatch:
+    types: [stable-release]
   workflow_dispatch:
     inputs:
       no_discovery:
@@ -33,7 +35,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NO_DISCOVERY: ${{ inputs.no_discovery || false }}
         run: |
-          args=(--legacy shadow)
+          args=(--legacy publish)
           if [[ "$NO_DISCOVERY" == "true" ]]; then args+=(--no-discovery); fi
           python3 -B tools/central_catalog.py "${args[@]}"
           printf '### Central catalog scan\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
