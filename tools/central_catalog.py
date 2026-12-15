@@ -10,6 +10,7 @@ import time
 import uuid
 
 import community_sync
+import community_metadata
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
@@ -783,6 +784,16 @@ def main():
     previous = read(out_file, {})
     active = [mod for mod in master if not mod.get("communityInactive") or registry_protected(mod)]
     catalog, scanned, next_repo = publish(active, previous, client, scope or None, cursor.get("nextRepository"))
+    own_metadata = read(end / "modlist.json", {})
+    own_rows = own_metadata.get("mods", []) if isinstance(own_metadata, dict) else []
+    community_rows = discovery if discovery is not None else legacy_previous.get("community", [])
+    import refresh_extended
+    policy = client.fetch(refresh_extended.POLICY) if discovery is not None else None
+    effective_policy = policy if isinstance(policy, dict) and policy.get("currentVersion") else legacy_previous.get("policy", {})
+    publisher_results = community_metadata.apply(
+        catalog, community_rows, own_rows if isinstance(own_rows, list) else [], effective_policy.get("overrides")
+    )
+    compatibility_report = {"publisherRecords": len(publisher_results), "additionalRestRequests": 0}
     event = None
     if args.release_event_id is not None:
         event = apply_release_event(previous, catalog, scanned, next(iter(scope)),
@@ -791,8 +802,6 @@ def main():
     legacy_report = None
     if args.legacy and any(scanned.values()):
         import legacy_catalog_projection as projection
-        import refresh_extended
-        policy = client.fetch(refresh_extended.POLICY) if discovery is not None else None
 
         def shared_releases(repo):
             # The legacy schemas still use upstream repository URLs. Reuse canonical
@@ -808,6 +817,7 @@ def main():
             collection_doc, legacy_previous, discovery, policy, shared_releases
         )
         legacy_report = projection.audit(collection_doc, legacy_previous, owned, extended, owned_valid)
+        community_metadata.project_collection(owned, publisher_results)
         report_dir = work_cache / "legacy-preview"
         write(report_dir / "catalog.json", owned)
         write(report_dir / "extended-community.json", extended, limit=2 * 1024 * 1024)
@@ -837,7 +847,7 @@ def main():
               "scanned": len(scanned), "verifiedRepositories": sum(value is not None for value in scanned.values()),
               "verifiedRegistryRepositories": registry_verified,
               "discovery": "disabled" if args.no_discovery or scope else "available" if discovery is not None else "unavailable",
-              "communitySync": stats, "activeMods": len(active),
+              "communitySync": stats, "activeMods": len(active), "developerCompatibility": compatibility_report,
               "requests": client.requests, "notModified": client.not_modified, "failures": client.failures,
               "deferred": client.deferred, "limit": client.limit, "firstUsed": client.first_used,
               "lastUsed": client.last_used, "remaining": client.remaining, "statuses": counts,
