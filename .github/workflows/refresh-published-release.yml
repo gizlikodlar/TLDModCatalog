@@ -16,9 +16,6 @@ on:
         required: false
 permissions:
   contents: write
-concurrency:
-  group: refresh-catalog
-  queue: max
 jobs:
   refresh:
     if: >-
@@ -28,11 +25,19 @@ jobs:
         github.actor == format('{0}[bot]', vars.CATALOG_DISPATCH_APP_SLUG)))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:
+      group: refresh-catalog
+      queue: max
+    outputs:
+      changed: ${{ steps.scan.outputs.changed }}
+      channel: ${{ steps.scan.outputs.channel }}
+      release_published_at: ${{ steps.scan.outputs.release_published_at }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
       - name: Validate release and refresh one repository
+        id: scan
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_REPOSITORY: ${{ inputs.repository }}
@@ -42,6 +47,7 @@ jobs:
           args=(--no-discovery --only-repository "$TARGET_REPOSITORY" --release-event-id "$RELEASE_ID" --legacy publish --budget 5)
           if [[ -n "$REPLAY_ID" ]]; then args+=(--replay-id "$REPLAY_ID"); fi
           python3 -B tools/central_catalog.py "${args[@]}"
+          jq -r '.releaseEvent | "changed=\(.duplicate|not)\nchannel=\(.channel)\nrelease_published_at=\(.releasePublishedAt)"'             .central-catalog-cache/last-run.json >> "$GITHUB_OUTPUT"
       - name: Publish changed catalog records
         run: |
           git add -- unified-catalog.json catalog.json extended-community.json
@@ -58,3 +64,26 @@ jobs:
           path: .central-catalog-cache/last-run.json
           include-hidden-files: true
           retention-days: 14
+
+  visibility:
+    needs: refresh
+    if: needs.refresh.outputs.changed == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Measure visibility at the public raw main URL
+        env:
+          TARGET_REPOSITORY: ${{ inputs.repository }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          REPLAY_ID: ${{ inputs.replay_id }}
+          RELEASE_CHANNEL: ${{ needs.refresh.outputs.channel }}
+          RELEASE_PUBLISHED_AT: ${{ needs.refresh.outputs.release_published_at }}
+        run: |
+          set -o pipefail
+          python3 -B tools/measure_public_release.py | tee -a "$GITHUB_STEP_SUMMARY"
