@@ -126,10 +126,10 @@
       "dependencies": [],
       "status": {
         "beta": false,
-        "working": null
+        "working": true
       },
       "testedon": {
-        "tldversion": "",
+        "tldversion": "2.61",
         "mlversion": "0.7.2"
       }
     }
