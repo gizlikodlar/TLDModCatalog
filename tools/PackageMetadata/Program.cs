@@ -21,6 +21,8 @@ try
     var requirements = new List<object>();
     var declaresMod = false;
     string modName = null;
+    string modVersion = null;
+    string modAuthor = null;
     var unsupportedRequirement = false;
     foreach (var handle in assembly.GetCustomAttributes())
     {
@@ -41,6 +43,8 @@ try
                 if (info.ReadUInt16() != 1) throw new BadImageFormatException();
                 info.ReadSerializedString();
                 modName = info.ReadSerializedString();
+                modVersion = info.ReadSerializedString();
+                modAuthor = info.ReadSerializedString();
                 break;
             case "VerifyLoaderBuildAttribute":
                 unsupportedRequirement = true;
@@ -85,6 +89,8 @@ try
         assembly = metadata.GetString(assembly.Name),
         declaresMod,
         modName,
+        modVersion,
+        modAuthor,
         references,
         requirements,
         unsupportedRequirement

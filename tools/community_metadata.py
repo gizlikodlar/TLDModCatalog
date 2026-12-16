@@ -23,7 +23,7 @@ def index(rows, source=None):
     return result
 
 
-def apply(catalog, community, own, overrides=None):
+def apply(catalog, community, own, overrides=None, collection_previews=()):
     public = index(community)
     publisher = index(own, OWN_SOURCE)
     compatibility = {}
@@ -69,6 +69,24 @@ def apply(catalog, community, own, overrides=None):
             record = {"source": "publisher" if owned else "tldmods.net", "version": version,
                       "working": working, "game": game, "loader": loader,
                       "status": "Working" if working else "Not Working"}
+            if owned and not broken:
+                # The registry contains the publisher's explicit results.
+                recorded_results = [row.get("compatibility") or {}, *row.get("compatibilityHistory", [])]
+                for preview in collection_previews:
+                    asset = release["asset"]
+                    if (preview.get("id") == row["id"] and preview.get("tag") == release["tag"] and
+                            preview.get("asset") == asset["name"] and str(preview.get("sha256", "")).lower() ==
+                            str(asset.get("sha256") or "-").lower() and preview.get("testedVersion") == version):
+                        status = preview.get("testedStatus")
+                        recorded_results.append({"source": "publisher", "version": version, "status": status,
+                                                 "working": None if status == "Not Tested" else status == "Working",
+                                                 "game": preview.get("testedGame"), "loader": preview.get("testedLoader")})
+                for recorded in recorded_results:
+                    if (recorded.get("source") == "publisher" and
+                            recorded.get("status") in {"Working", "Not Working", "Not Tested"} and
+                            all(recorded.get(key) == record[key] for key in ("version", "game", "loader"))):
+                        record = recorded
+                        break
             release["compatibility"] = record
             if owned:
                 compatibility[(row["repository"], name.casefold(), version)] = record

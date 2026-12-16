@@ -82,12 +82,19 @@ Release synchronization preserves these records. Compatibility for a new
 release requires its own test result. This workflow covers the publisher's
 collection.
 
+For the same mod version, game version, and loader version, the collection's
+explicit test result takes precedence over the older publisher mod list.
+
 
 ### Verified package records for the unified catalog
 
 The unified catalog is generated locally from the durable registry and GitHub release metadata. Registry IDs survive repository moves. Repository aliases remain discovery inputs and canonical repositories are checked against their GitHub repository IDs.
 
 A reviewed asset records its exact name, SHA-256, publisher and mod identity, and the version read from MelonInfo or ModComponent build information. A release tag and a mod version are independent. Verified mappings are reused by the scheduled scanner without downloading package bytes. A changed or missing digest on the latest known asset requires a new review. Stable and prerelease results are considered independently.
+
+The scanner verifies a DLL and ZIP published side by side as alternative downloads when the ZIP contains exactly one root-level DLL with the same name, size, and SHA-256 as the standalone release asset. Both release files must have published digests. A changed asset is checked again before the ZIP is listed as an alternative.
+
+In the publisher collection, the displayed author comes from the collection entry. For a hash-verified standalone DLL with the matching mod name and version, the scanner records a different author declared in MelonInfo as that release's DLL identity.
 
 For releases with separate components, a reviewed package record identifies each required asset by exact name and SHA-256. Release-specific membership and variants are scoped to that release. A version match can coexist with incomplete package membership, so consumers must continue applying installer verification and must not construct a partial install from a version result. Separate local observations of assets without a published digest never become trusted install or update metadata. Compatibility remains scoped to the version that was tested.
 

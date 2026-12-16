@@ -280,6 +280,45 @@ class CentralCatalogTests(unittest.TestCase):
         self.assertEqual("ambiguous_release", status)
         self.assertIsNone(channels["stable"])
 
+    def test_only_a_dll_with_a_zip_and_known_checksum_files_gets_an_alternate_review(self):
+        for siblings, review in ((("WeatherTweaks.zip", "SHA256SUMS.txt"), True),
+                                 (("WeatherTweaks.zip", "Mod.ini"), False),
+                                 (("WeatherTweaks.zip", "Extra.dll"), False),
+                                 (("WeatherTweaks.zip", "Other.zip"), False)):
+            with self.subTest(siblings=siblings):
+                channels, _ = catalog.choose(mod(), [release("v1.1.0", "WeatherTweaks.dll", *siblings)], True)
+                self.assertEqual(channels["stable"].get("alternateZipCandidate", False), review)
+                self.assertEqual(channels["stable"]["packageMembership"], "requiresReview")
+
+    def test_collection_preserves_explicit_compatibility_for_same_test(self):
+        import community_metadata
+
+        url = "https://github.com/test-owner/weather/releases/download/v1.0.0/WeatherTweaks.dll"
+        tested = {"source": "publisher", "version": "1.0.0", "game": "2.61", "loader": "0.7.2",
+                  "working": True, "status": "Working"}
+        channel = {"tag": "v1.0.0", "version": "1.0.0", "asset": {"name": "WeatherTweaks.dll"}}
+        snapshot = {"mods": [{"repository": "test-owner/weather", "origins": ["collection"],
+                              "asset": "WeatherTweaks.dll", "channels": {"stable": channel},
+                              "compatibility": tested}]}
+        legacy = {"name": "WeatherTweaks", "version": "1.0.0", "downloadURL": url,
+                  "status": {"working": False}, "testedon": {"tldversion": "2.61", "mlversion": "0.7.2"}}
+        community_metadata.apply(snapshot, [], [legacy])
+        self.assertEqual(channel["compatibility"], tested)
+        community_metadata.apply(snapshot, [], [legacy], {"WeatherTweaks": {"broken": True}})
+        self.assertEqual(channel["compatibility"]["status"], "Not Working")
+        row = snapshot["mods"][0]
+        row["id"] = "preview-id"
+        row.pop("compatibility")
+        channel["asset"]["sha256"] = "a" * 64
+        preview = {"id": row["id"], "tag": channel["tag"], "asset": row["asset"], "sha256": "a" * 64,
+                   "testedVersion": tested["version"], "testedGame": tested["game"],
+                   "testedLoader": tested["loader"], "testedStatus": tested["status"]}
+        community_metadata.apply(snapshot, [], [legacy], collection_previews=[preview])
+        self.assertEqual(channel["compatibility"], tested)
+        preview["sha256"] = "b" * 64
+        community_metadata.apply(snapshot, [], [legacy], collection_previews=[preview])
+        self.assertEqual(channel["compatibility"]["status"], "Not Working")
+
     def test_shared_tag_does_not_claim_independent_dll_versions(self):
         master = catalog.merge([], [mod(), mod("Other Mod", "Other.dll")])
         snapshot, _, _ = catalog.publish(master, {},

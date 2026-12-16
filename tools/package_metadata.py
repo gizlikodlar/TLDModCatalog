@@ -199,6 +199,20 @@ def normalized(value):
     return "".join(c for c in (value or "").casefold() if c.isalnum())
 
 
+def reviewed_identity(release):
+    return {} if release.get("identitySource") == "packageMetadata" else release.get("identity") or {}
+
+
+def collection_identity(row, release, metadata):
+    identity = metadata.get("declaredIdentity") or {}
+    if (not reviewed_identity(release) and identity.get("author") != row.get("author") and
+            identity.get("version") == release.get("version") and
+            normalized(identity.get("name")) == normalized(row.get("name"))):
+        release["identity"] = {"name": identity["name"], "author": identity["author"],
+                               "assembly": metadata["assembly"]}
+        release["identitySource"] = "packageMetadata"
+
+
 def select_result(row, release, verified):
     if verified.get("rejected"):
         raise Rejected(verified["rejected"])
@@ -211,24 +225,80 @@ def select_result(row, release, verified):
         name_hints = {normalized(row.get("name")), normalized(identity.get("name"))} - {""}
         candidates = [item for item in candidates if normalized(item.get("modName")) in name_hints]
     if len(candidates) > 1:
-        fields = ("assembly", "modName", "references", "requirements", "unsupportedRequirement")
+        fields = ("assembly", "modName", "modVersion", "modAuthor", "references", "requirements",
+                  "unsupportedRequirement")
         first = candidates[0]
-        if any(any(candidate[field] != first[field] for field in fields) for candidate in candidates[1:]):
+        if any(any(candidate.get(field) != first.get(field) for field in fields) for candidate in candidates[1:]):
             raise Rejected("ambiguous_mod_dll")
     if not candidates:
         raise Rejected("ambiguous_mod_dll" if any(item["declaresMod"] for item in verified["binaries"]) else "no_mod_dll")
     main = candidates[0]
     references = main["references"]
-    return {"assetSha256": verified["assetSha256"], "inspectionVersion": CACHE_VERSION,
+    result = {"assetSha256": verified["assetSha256"], "inspectionVersion": CACHE_VERSION,
             "assembly": main["assembly"], "dlls": [item["path"] for item in candidates],
             "assemblyReference": references[0] if len(references) == 1 else None,
             "publisherBuildVersion": identity.get("builtWithMelonLoader"),
             "requirements": main["requirements"], "unsupportedRequirement": main["unsupportedRequirement"]}
+    if "collection" in row.get("origins", []) and "modAuthor" in main:
+        declared = {"name": main.get("modName"), "version": main.get("modVersion"), "author": main["modAuthor"]}
+        result["declaredIdentity"] = declared if all(
+            isinstance(value, str) and value.strip() and len(value) <= 256 and all(ord(c) >= 32 for c in value)
+            for value in declared.values()) else None
+    return result
+
+
+def identical_dll_in_zip(alternate, primary, name):
+    _, url, size, expected, _ = alternate
+    with tempfile.TemporaryDirectory(prefix="catalog-alternate-zip-") as temp:
+        path = Path(temp) / "alternate.zip"
+        download(url, path, size, expected)
+        with zipfile.ZipFile(path) as archive:
+            dlls = archive_dlls(archive)
+            if (len(archive.infolist()) != 1 or len(dlls) != 1 or
+                    dlls[0].orig_filename.casefold() != name.casefold() or
+                    dlls[0].file_size != primary[2]):
+                return False
+            with archive.open(dlls[0]) as source:
+                return hashlib.file_digest(source, "sha256").hexdigest() == primary[3]
+
+
+def review_alternate_zip(row, release, primary, old, cache):
+    if (not release.get("alternateZipCandidate") or release.get("packageMembership") != "requiresReview" or
+            not primary[3]):
+        return False
+    members = release.get("otherAssets") or []
+    metadata = release.get("packageMetadata") or {}
+    if (len(members) != 1 or metadata.get("assetSha256") != primary[3] or
+            normalized(metadata.get("assembly")) != normalized(PurePosixPath(release["asset"]["name"]).stem)):
+        return False
+    archive = members[0]
+    alternate = asset_plan(row["repository"], {"asset": archive, "tag": release["tag"]})
+    if alternate[4] != ".zip" or not alternate[3] or alternate[2] > primary[2] + MIB:
+        return False
+    previous_asset = old.get("asset") or {}
+    previously_verified = (old.get("packageMembership") == "singleReleaseAsset" and
+                           previous_asset.get("name") == release["asset"]["name"] and
+                           previous_asset.get("size") == primary[2] and
+                           old.get("alternativeAssets") == members and
+                           (old.get("packageMetadata") or {}).get("assetSha256") == primary[3])
+    key = json.dumps(("alternateZip", CACHE_VERSION, alternate[3], primary[3], primary[2],
+                      release["asset"]["name"].casefold()), separators=(",", ":"))
+    if not previously_verified:
+        if key not in cache:
+            cache[key] = identical_dll_in_zip(alternate, primary, release["asset"]["name"])
+        if cache[key] is not True:
+            return False
+    release["packageMembership"] = "singleReleaseAsset"
+    release["otherAssets"] = []
+    release["alternativeAssets"] = members
+    release["reviewedAsset"] = True
+    release.pop("alternateZipCandidate", None)
+    return True
 
 
 def enrich(catalog, previous, cache, reader, scope=None, workers=6):
     previous_rows = {row["id"]: row for row in previous.get("mods", [])}
-    stats, plans, assignments = collections.Counter(), {}, []
+    stats, plans, assignments, validations = collections.Counter(), {}, [], []
     for row in catalog["mods"]:
         if scope and row["repository"] not in scope:
             continue
@@ -237,17 +307,25 @@ def enrich(catalog, previous, cache, reader, scope=None, workers=6):
                 continue
             old = (previous_rows.get(row["id"], {}).get("channels") or {}).get(channel) or {}
             old_metadata = old.get("packageMetadata")
+            old_identity = reviewed_identity(old)
             release.pop("packageMetadata", None)
+            if release.get("identitySource") == "packageMetadata":
+                release.pop("identitySource")
+                release.pop("identity", None)
             try:
                 plan = asset_plan(row["repository"], release)
             except Rejected as error:
                 stats[str(error)] += 1
                 continue
-            key = json.dumps((CACHE_VERSION, plan[0]), separators=(",", ":"))
-            if old_metadata and old_metadata.get("inspectionVersion") == CACHE_VERSION:
+            publisher_dll = "collection" in row.get("origins", []) and plan[4] == ".dll" and bool(plan[3])
+            validations.append((row, release, plan, old, publisher_dll))
+            key = json.dumps((CACHE_VERSION, plan[0], "melonInfo") if publisher_dll else
+                             (CACHE_VERSION, plan[0]), separators=(",", ":"))
+            if (old_metadata and old_metadata.get("inspectionVersion") == CACHE_VERSION and
+                    (not publisher_dll or "declaredIdentity" in old_metadata)):
                 try:
                     if (asset_plan(row["repository"], old)[0] == plan[0] and
-                            (old.get("identity") or {}) == (release.get("identity") or {}) and
+                            old_identity == reviewed_identity(release) and
                             (not plan[3] or old_metadata.get("assetSha256") == plan[3])):
                         release["packageMetadata"] = old_metadata
                         stats["reusedPublished"] += 1
@@ -285,6 +363,15 @@ def enrich(catalog, previous, cache, reader, scope=None, workers=6):
             stats["publishedInspections"] += 1
         except Rejected as error:
             stats[str(error)] += 1
+    for row, release, plan, old, publisher_dll in validations:
+        metadata = release.get("packageMetadata") or {}
+        if publisher_dll and metadata.get("declaredIdentity"):
+            collection_identity(row, release, metadata)
+        try:
+            if review_alternate_zip(row, release, plan, old, cache):
+                stats["verifiedAlternateZips"] += 1
+        except (Rejected, zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError) as error:
+            stats["alternateZip:" + (str(error) if isinstance(error, Rejected) else type(error).__name__)] += 1
     return dict(stats)
 
 

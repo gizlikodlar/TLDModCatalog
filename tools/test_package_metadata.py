@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import io
 from pathlib import Path
 import unittest
@@ -66,6 +67,84 @@ class PackageMetadataTests(unittest.TestCase):
                 with zipfile.ZipFile(buffer) as archive:
                     with self.assertRaises(metadata.Rejected):
                         metadata.archive_dlls(archive)
+
+    @staticmethod
+    def dll_with_alternate(files):
+        payload = b"main DLL"
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for path, data in files:
+                archive.writestr(path, data)
+        zipped = buffer.getvalue()
+        digest = hashlib.sha256(payload).hexdigest()
+        catalog = PackageMetadataTests.snapshot(digest)
+        row = catalog["mods"][0]
+        release = row["channels"]["stable"]
+        release.update({"version": "2.0.0", "packageMembership": "requiresReview", "alternateZipCandidate": True})
+        release["asset"].update({"name": "Mod.dll", "size": len(payload),
+                                 "url": "https://github.com/owner/mod/releases/download/v2/Mod.dll"})
+        release["otherAssets"] = [{"name": "Mod.zip", "size": len(zipped), "sha256": hashlib.sha256(zipped).hexdigest(),
+                                   "url": "https://github.com/owner/mod/releases/download/v2/Mod.zip"}]
+        return catalog, release, digest, zipped
+
+    def test_only_an_identical_single_dll_is_an_alternate(self):
+        for files, identical in (
+                ([("Mod.dll", b"main DLL")], True),
+                ([("Mod.dll", b"diff DLL")], False),
+                ([("Other.dll", b"main DLL")], False),
+                ([("Mod.dll", b"main DLL"), ("texture.bundle", b"asset")], False),
+                ([("../Mod.dll", b"main DLL")], False)):
+            with self.subTest(files=files):
+                catalog, release, digest, zipped = self.dll_with_alternate(files)
+
+                def save_zip(url, path, size, expected):
+                    self.assertEqual(size, len(zipped))
+                    self.assertEqual(expected, hashlib.sha256(zipped).hexdigest())
+                    path.write_bytes(zipped)
+
+                with (patch.object(metadata, "examine", return_value={"assetSha256": digest,
+                                                                    "binaries": [self.inspect_result(path="Mod.dll")]}),
+                      patch.object(metadata, "download", side_effect=save_zip)):
+                    metadata.enrich(catalog, {}, {}, Path("unused"))
+                self.assertEqual(release["packageMembership"], "singleReleaseAsset" if identical else "requiresReview")
+                self.assertEqual(release["otherAssets"] == [], identical)
+                self.assertEqual("alternativeAssets" in release, identical)
+
+    def test_alternate_evidence_is_reused_only_at_the_same_digests(self):
+        initial, initial_release, digest, _ = self.dll_with_alternate([("Mod.dll", b"main DLL")])
+        inspected = {"assetSha256": digest, "binaries": [self.inspect_result(path="Mod.dll")]}
+        with (patch.object(metadata, "examine", return_value=inspected),
+              patch.object(metadata, "identical_dll_in_zip", return_value=True)):
+            metadata.enrich(initial, {}, {}, Path("unused"))
+        self.assertEqual(initial_release["packageMembership"], "singleReleaseAsset")
+        same, same_release, _, _ = self.dll_with_alternate([("Mod.dll", b"main DLL")])
+        changed, next_release, _, _ = self.dll_with_alternate([("Mod.dll", b"diff DLL")])
+        with (patch.object(metadata, "examine", return_value=inspected),
+              patch.object(metadata, "identical_dll_in_zip", return_value=False) as verify):
+            metadata.enrich(same, initial, {}, Path("unused"))
+            metadata.enrich(changed, initial, {}, Path("unused"))
+        verify.assert_called_once()
+        self.assertEqual(same_release["packageMembership"], "singleReleaseAsset")
+        self.assertEqual(next_release["packageMembership"], "requiresReview")
+
+    def test_collection_identity_is_exact_and_preserves_the_publisher(self):
+        catalog, release, digest, _ = self.dll_with_alternate([("Mod.dll", b"main DLL")])
+        release.pop("alternateZipCandidate")
+        row = catalog["mods"][0]
+        row.update({"author": "GitHub Publisher", "origins": ["collection"]})
+        result = {"assetSha256": digest, "binaries": [{**self.inspect_result(path="Mod.dll"),
+                  "modVersion": "2.0.0", "modAuthor": "Declared Author"}]}
+        with patch.object(metadata, "examine", return_value=result) as inspect:
+            metadata.enrich(catalog, {}, {}, Path("unused"))
+            metadata.enrich(catalog, copy.deepcopy(catalog), {}, Path("unused"))
+        inspect.assert_called_once()
+        self.assertEqual(row["author"], "GitHub Publisher")
+        self.assertEqual(release["identity"]["author"], "Declared Author")
+        self.assertEqual(release["identitySource"], "packageMetadata")
+        release["asset"]["sha256"] = "b" * 64
+        with patch.object(metadata, "examine", side_effect=metadata.Rejected("checksum_mismatch")):
+            metadata.enrich(catalog, copy.deepcopy(catalog), {}, Path("unused"))
+        self.assertNotIn("identity", release)
 
 
 if __name__ == "__main__":

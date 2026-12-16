@@ -599,6 +599,13 @@ def choose(mod, releases, complete, repository_id=None):
                      "otherAssets": possible_components,
                      "packageMembership": "requiresReview" if possible_components or
                      len(assets) != len(release.get("assets", [])) else "singleReleaseAsset"}
+        # An archive beside a DLL can be an alternative format or part of the package.
+        if (selected["name"].casefold().endswith(".dll") and len(possible_components) == 1 and
+                possible_components[0]["name"].casefold().endswith(".zip") and
+                len(assets) == len(release.get("assets", [])) and
+                all(asset == possible_components[0] or asset["name"].casefold() in
+                    {"sha256sums", "sha256sums.txt", "checksums.txt"} for asset in siblings)):
+            candidate["alternateZipCandidate"] = True
         # Static identity evidence only applies to the exact archive it was reviewed against.
         reviews = [review for review in mod.get("verifiedIdentities", [])
                    if (review["tag"] == tag and review["asset"] == selected["name"] and
@@ -862,7 +869,8 @@ def main():
     policy = client.fetch(refresh_extended.POLICY) if discovery is not None else None
     effective_policy = policy if isinstance(policy, dict) and policy.get("currentVersion") else legacy_previous.get("policy", {})
     publisher_results = community_metadata.apply(
-        catalog, community_rows, own_rows if isinstance(own_rows, list) else [], effective_policy.get("overrides")
+        catalog, community_rows, own_rows if isinstance(own_rows, list) else [], effective_policy.get("overrides"),
+        collection_doc.get("prereleaseMods", [])
     )
     compatibility_report = {"publisherRecords": len(publisher_results), "additionalRestRequests": 0}
     package_report = None
@@ -877,6 +885,10 @@ def main():
         package_report = package_metadata.enrich(
             catalog, previous, metadata_cache, args.package_reader.resolve(), scope or None
         )
+        for row in catalog["mods"]:
+            channels = row.get("channels", {})
+            if any(release and release.get("alternativeAssets") for release in channels.values()):
+                row["installationStatus"] = installation_status(row, channels, row.get("status"))
         write(metadata_cache_file, metadata_cache, limit=16 * 1024 * 1024)
     event = None
     if args.release_event_id is not None:
