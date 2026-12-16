@@ -944,8 +944,7 @@ def main():
     policy = client.fetch(refresh_extended.POLICY) if discovery is not None else None
     effective_policy = policy if isinstance(policy, dict) and policy.get("currentVersion") else legacy_previous.get("policy", {})
     publisher_results = community_metadata.apply(
-        catalog, community_rows, own_rows if isinstance(own_rows, list) else [], effective_policy.get("overrides"),
-        collection_doc.get("prereleaseMods", [])
+        catalog, community_rows, own_rows if isinstance(own_rows, list) else [], effective_policy.get("overrides")
     )
     compatibility_report = {"publisherRecords": len(publisher_results), "additionalRestRequests": 0}
     package_report = None

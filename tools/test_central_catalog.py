@@ -357,7 +357,7 @@ class CentralCatalogTests(unittest.TestCase):
                 self.assertEqual(channels["stable"].get("alternateZipCandidate", False), review)
                 self.assertEqual(channels["stable"]["packageMembership"], "requiresReview")
 
-    def test_collection_preserves_explicit_compatibility_for_same_test(self):
+    def test_collection_publishes_the_current_source_result_for_the_exact_package(self):
         import community_metadata
 
         url = "https://github.com/test-owner/weather/releases/download/v1.0.0/WeatherTweaks.dll"
@@ -369,22 +369,56 @@ class CentralCatalogTests(unittest.TestCase):
                               "compatibility": tested}]}
         legacy = {"name": "WeatherTweaks", "version": "1.0.0", "downloadURL": url,
                   "status": {"working": False}, "testedon": {"tldversion": "2.61", "mlversion": "0.7.2"}}
-        community_metadata.apply(snapshot, [], [legacy])
-        self.assertEqual(channel["compatibility"], tested)
+        row = snapshot["mods"][0]
+        for working, status in ((False, "Not Working"), (True, "Working"), (None, "Not Tested")):
+            with self.subTest(status=status):
+                legacy["status"]["working"] = working
+                results = community_metadata.apply(snapshot, [], [legacy])
+                record = channel["compatibility"]
+                self.assertEqual(record["status"], status)
+                self.assertIs(record["working"], working)
+                self.assertEqual(row["compatibility"], record)
+                self.assertEqual(results[("test-owner/weather", "weathertweaks.dll", "1.0.0")], record)
+        legacy["status"]["working"] = True
         community_metadata.apply(snapshot, [], [legacy], {"WeatherTweaks": {"broken": True}})
         self.assertEqual(channel["compatibility"]["status"], "Not Working")
-        row = snapshot["mods"][0]
-        row["id"] = "preview-id"
-        row.pop("compatibility")
-        channel["asset"]["sha256"] = "a" * 64
-        preview = {"id": row["id"], "tag": channel["tag"], "asset": row["asset"], "sha256": "a" * 64,
-                   "testedVersion": tested["version"], "testedGame": tested["game"],
-                   "testedLoader": tested["loader"], "testedStatus": tested["status"]}
-        community_metadata.apply(snapshot, [], [legacy], collection_previews=[preview])
-        self.assertEqual(channel["compatibility"], tested)
-        preview["sha256"] = "b" * 64
-        community_metadata.apply(snapshot, [], [legacy], collection_previews=[preview])
-        self.assertEqual(channel["compatibility"]["status"], "Not Working")
+        legacy["downloadURL"] = url.replace("v1.0.0", "v1.1.0")
+        self.assertEqual({}, community_metadata.apply(snapshot, [], [legacy]))
+        self.assertNotIn("metadataSource", row)
+        legacy["downloadURL"] = url
+        self.assertEqual({}, community_metadata.apply(snapshot, [], [legacy, copy.deepcopy(legacy)]))
+
+    def test_legacy_workflow_updates_only_the_exact_owned_publisher_source(self):
+        from update_compatibility import update, update_publisher_source
+
+        owner = "gizlikodlar"
+        repo = "TestWeather"
+        url = f"https://github.com/{owner}/{repo}"
+        asset = "WeatherTweaks.dll"
+        channel = {"tag": "v1.0.0", "version": "1.0.0", "asset": {"name": asset}}
+        published = {"mods": [{"repository": f"{owner}/{repo.lower()}", "origins": ["collection"],
+                               "asset": asset, "channels": {"stable": channel}}]}
+        catalog_doc = {"mods": [{"repository": url, "asset": asset, "version": "1.0.0"}]}
+        source = {"mods": [
+            {"modURL": url, "downloadURL": f"{url}/releases/download/v1.0.0/{asset}", "name": "Weather",
+             "version": "1.0.0", "status": {"working": True, "beta": False},
+             "testedon": {"tldversion": "2.60", "mlversion": "0.7.1"}},
+            {"modURL": url, "downloadURL": f"{url}/releases/download/v2.0.0-beta/{asset}",
+             "name": "Weather Beta", "version": "2.0.0-beta", "status": {"working": False, "beta": True}},
+        ]}
+        preview = copy.deepcopy(source["mods"][1])
+        previous = copy.deepcopy(source)
+        historical = update(catalog_doc, repo, "0.9.0", "2.60", "0.7.1", "Not Working")
+        update_publisher_source(source, published, repo, historical)
+        self.assertEqual(previous, source)
+        current = update(catalog_doc, repo, "1.0.0", "2.61", "0.7.2", "Not Tested")
+        update_publisher_source(source, published, repo, current)
+        self.assertEqual(source["mods"][0]["status"], {"working": None, "beta": False})
+        self.assertEqual(source["mods"][0]["testedon"], {"tldversion": "2.61", "mlversion": "0.7.2"})
+        self.assertEqual(source["mods"][1], preview)
+        source["mods"].append(copy.deepcopy(source["mods"][0]))
+        with self.assertRaisesRegex(ValueError, "Multiple publisher metadata"):
+            update_publisher_source(source, published, repo, current)
 
     def test_shared_tag_does_not_claim_independent_dll_versions(self):
         master = catalog.merge([], [mod(), mod("Other Mod", "Other.dll")])

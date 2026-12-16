@@ -23,7 +23,12 @@ def index(rows, source=None):
     return result
 
 
-def apply(catalog, community, own, overrides=None, collection_previews=()):
+def release_download(repository, tag, asset):
+    return "https://github.com/{}/releases/download/{}/{}".format(
+        repository, quote(tag, safe=""), quote(asset, safe=""))
+
+
+def apply(catalog, community, own, overrides=None):
     public = index(community)
     publisher = index(own, OWN_SOURCE)
     compatibility = {}
@@ -31,14 +36,15 @@ def apply(catalog, community, own, overrides=None, collection_previews=()):
         row.pop("metadataSource", None)
         row.pop("metadataName", None)
         sources = publisher if "collection" in row.get("origins", []) else public
-        for release in row.get("channels", {}).values():
+        channels = row.get("channels", {})
+        primary = channels.get("stable") or channels.get("prerelease")
+        for release in channels.values():
             if not isinstance(release, dict):
                 continue
             name = (release.get("asset") or {}).get("name")
             if not name or name.casefold() != (row.get("asset") or "").casefold():
                 continue
-            url = "https://github.com/{}/releases/download/{}/{}".format(
-                row["repository"], quote(release["tag"], safe=""), quote(name, safe=""))
+            url = release_download(row["repository"], release["tag"], name)
             candidates = sources.get(url.lower(), ())
             if len(candidates) != 1:
                 continue
@@ -54,7 +60,10 @@ def apply(catalog, community, own, overrides=None, collection_previews=()):
             row["metadataSource"], row["metadataName"] = location, identity
             status = entry.get("status" if owned else "Status")
             tested = entry.get("testedon" if owned else "TestedOn")
-            if not isinstance(status, dict) or not isinstance(tested, dict) or type(status.get("working")) is not bool:
+            if not isinstance(status, dict) or not isinstance(tested, dict) or "working" not in status:
+                continue
+            working = status["working"]
+            if type(working) is not bool and not (owned and working is None):
                 continue
             game = tested.get("tldversion" if owned else "tld")
             loader = tested.get("mlversion" if owned else "ml")
@@ -65,30 +74,17 @@ def apply(catalog, community, own, overrides=None, collection_previews=()):
                 continue
             override = (overrides or {}).get(identity)
             broken = isinstance(override, dict) and override.get("broken") is True
-            working = status["working"] and not broken
+            if broken:
+                working = False
             record = {"source": "publisher" if owned else "tldmods.net", "version": version,
                       "working": working, "game": game, "loader": loader,
-                      "status": "Working" if working else "Not Working"}
-            if owned and not broken:
-                # The registry contains the publisher's explicit results.
-                recorded_results = [row.get("compatibility") or {}, *row.get("compatibilityHistory", [])]
-                for preview in collection_previews:
-                    asset = release["asset"]
-                    if (preview.get("id") == row["id"] and preview.get("tag") == release["tag"] and
-                            preview.get("asset") == asset["name"] and str(preview.get("sha256", "")).lower() ==
-                            str(asset.get("sha256") or "-").lower() and preview.get("testedVersion") == version):
-                        status = preview.get("testedStatus")
-                        recorded_results.append({"source": "publisher", "version": version, "status": status,
-                                                 "working": None if status == "Not Tested" else status == "Working",
-                                                 "game": preview.get("testedGame"), "loader": preview.get("testedLoader")})
-                for recorded in recorded_results:
-                    if (recorded.get("source") == "publisher" and
-                            recorded.get("status") in {"Working", "Not Working", "Not Tested"} and
-                            all(recorded.get(key) == record[key] for key in ("version", "game", "loader"))):
-                        record = recorded
-                        break
+                      "status": {True: "Working", False: "Not Working", None: "Not Tested"}[working]}
+            # Generated catalog records are fallback evidence. A valid source row
+            # matched to this exact release is the publisher's current decision.
             release["compatibility"] = record
             if owned:
+                if release is primary:
+                    row["compatibility"] = record
                 compatibility[(row["repository"], name.casefold(), version)] = record
     return compatibility
 

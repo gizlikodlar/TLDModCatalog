@@ -1,5 +1,8 @@
 name: Refresh independent mod catalog
 on:
+  push:
+    branches: [main]
+    paths: [modlist.json]
   schedule:
     - cron: '37 1-23/2 * * *'
   repository_dispatch:
@@ -8,6 +11,11 @@ on:
     inputs:
       no_discovery:
         description: Run independently of the tldmods.net upstream
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      no_discovery:
         type: boolean
         default: false
 permissions:
@@ -38,7 +46,7 @@ jobs:
       - name: Discover mods and synchronize public releases
         env:
           GH_TOKEN: ${{ github.token }}
-          NO_DISCOVERY: ${{ inputs.no_discovery || false }}
+          NO_DISCOVERY: ${{ github.event_name == 'push' || inputs.no_discovery || false }}
         run: |
           args=(--legacy publish --package-reader "$RUNNER_TEMP/catalog-metadata/PackageMetadata.dll")
           if [[ "$NO_DISCOVERY" == "true" ]]; then args+=(--no-discovery); fi

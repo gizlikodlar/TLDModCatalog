@@ -24,13 +24,15 @@ on:
         options: [Working, Not Working, Not Tested]
 permissions:
   contents: write
-concurrency:
-  group: refresh-catalog
-  queue: max
 jobs:
   update:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    concurrency:
+      group: refresh-catalog
+      queue: max
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,10 +46,18 @@ jobs:
           STATUS: ${{ inputs.status }}
         run: python3 tools/update_compatibility.py -- "$MOD" "$VERSION" "$GAME" "$LOADER" "$STATUS"
       - name: Commit changes
+        id: commit
         run: |
-          git diff --quiet -- catalog.json && exit 0
+          git diff --quiet -- catalog.json modlist.json && exit 0
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- catalog.json
+          git add -- catalog.json modlist.json
           git commit -m 'Update publisher compatibility'
           git push origin HEAD:main
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+  refresh:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    uses: ./.github/workflows/refresh-unified-catalog.yml
+    with:
+      no_discovery: true

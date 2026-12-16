@@ -74,16 +74,17 @@ The [Extended refresh workflow](.github/workflows/refresh-extended.yml) checks f
 Community Catalog remains the default and primary source for routine update checks. When Extended Community Catalog is selected, Refresh can compare a repository-bound DLL with the snapshot's stable package version when the asset name, mod identity and SHA-256 evidence agree. Other rows still use the existing check path. GitHub and community versions are displayed separately. A community compatibility label applies to the version listed by the community. Transfers still require the manager's normal remote release, asset and file verification.
 ## Recording publisher compatibility
 
-Run **Actions → Update Mod Compatibility** on the default branch. Select a mod
-and enter the tested mod, TLD and MelonLoader versions, then choose the result.
-The workflow records the result in `compatibilityHistory` and updates the
-current compatibility fields when the test matches the listed release.
-Release synchronization preserves these records. Compatibility for a new
-release requires its own test result. This workflow covers the publisher's
-collection.
+Save the result for a published release in Mod Manager's Developer Tools. A
+change to `modlist.json` on the default branch queues **Refresh independent mod
+catalog**. The refresh uses the publisher's current result when the repository,
+tag, asset and release version match. The scheduled refresh also picks up these
+changes.
 
-For the same mod version, game version, and loader version, the collection's
-explicit test result takes precedence over the older publisher mod list.
+For the publisher collection, **Actions → Update Mod Compatibility** also
+accepts stable and historical results. Select the mod and enter the tested mod,
+TLD and MelonLoader versions. For a matching stable release it updates the same
+publisher source, records the test history and queues the catalog refresh.
+Historical results remain in `compatibilityHistory`.
 
 
 ### Verified package records for the unified catalog
