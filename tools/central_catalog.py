@@ -850,6 +850,12 @@ def main():
     alias_unresolved = remember_catalog_aliases(master, community_rows) if not scope else []
     active = [mod for mod in master if not mod.get("communityInactive") or registry_protected(mod)]
     catalog, scanned, next_repo = publish(active, previous, client, scope or None, cursor.get("nextRepository"))
+    if not scope:
+        # Names can be confirmed locally from the accepted source and registry
+        # even when a release response is deferred and its old payload is reused.
+        aliases_by_id = {mod["id"]: mod["aliases"] for mod in active if mod.get("aliases")}
+        catalog["mods"] = [{**row, "aliases": aliases_by_id[row["id"]]} if row["id"] in aliases_by_id else row
+                           for row in catalog["mods"]]
     own_metadata = read(end / "modlist.json", {})
     own_rows = own_metadata.get("mods", []) if isinstance(own_metadata, dict) else []
     import refresh_extended
