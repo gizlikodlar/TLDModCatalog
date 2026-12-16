@@ -13,6 +13,7 @@ import community_sync
 import community_metadata
 from package_size_policy import ARCHIVE_BYTES, supported_size
 from pathlib import Path
+from release_channels import is_preview
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -347,8 +348,9 @@ class Client:
             etag = cached.get("etag")
             cached_assets = cached.get("value")
             old_release_cache = isinstance(cached_assets, list) and (
-                target.path.removeprefix("/repos/").removesuffix("/releases") in self.timestamp_repositories) and any(
-                "updated_at" not in asset for release in cached_assets for asset in release.get("assets", []))
+                any("name" not in release for release in cached_assets) or
+                (target.path.removeprefix("/repos/").removesuffix("/releases") in self.timestamp_repositories and
+                 any("updated_at" not in asset for release in cached_assets for asset in release.get("assets", []))))
             if etag and not old_release_cache:
                 headers["If-None-Match"] = etag
                 self.conditionals += 1
@@ -423,7 +425,7 @@ def compact_api_value(value):
         return {key: value.get(key) for key in ("id", "full_name", "private")}
     if not isinstance(value, list):
         return None
-    return [{**{key: release.get(key) for key in ("id", "tag_name", "draft", "prerelease", "published_at")},
+    return [{**{key: release.get(key) for key in ("id", "tag_name", "name", "draft", "prerelease", "published_at")},
              "assets": [{key: asset.get(key) for key in ("id", "name", "state", "size", "digest", "browser_download_url", "updated_at")}
                         for asset in release.get("assets", [])]} for release in value]
 
@@ -563,12 +565,11 @@ def verified_choices(mod, releases, complete, repository_id=None):
             if tag in excluded:
                 continue
             parsed = tag_parts(tag)
-            preview = bool(release.get("prerelease") or (parsed and not parsed[2][1]))
-            if preview != (channel == "prerelease"):
-                continue
+            preview = bool(is_preview(release) or (parsed and not parsed[2][1]))
             assets = [asset for raw in release.get("assets", [])
                       if (asset := release_asset(mod["repository"], tag, raw)) is not None]
-            matches = [asset for asset in assets if asset["name"].casefold() in names]
+            matches = [asset for asset in assets if asset["name"].casefold() in names and
+                       (preview or is_preview(release, asset["name"])) == (channel == "prerelease")]
             if not matches:
                 continue
             evidence = []
@@ -637,7 +638,7 @@ def choose(mod, releases, complete, repository_id=None):
                    asset_family(asset["name"], version) == family]
         if not matches:
             continue
-        channel = "prerelease" if release.get("prerelease") or not order[1] else "stable"
+        channel = "prerelease" if not order[1] or any(is_preview(release, asset["name"]) for asset in matches) else "stable"
         if len(matches) != 1:
             candidates[channel].append((order, release.get("published_at") or "", None))
             continue
@@ -701,6 +702,146 @@ def choose(mod, releases, complete, repository_id=None):
     return {key: apply_package_size_policy(value) for key, value in chosen.items()}, status
 
 
+def reconcile_new_assets(catalog, registry, scans, cache, reader, previous=None):
+    """Inspect a renamed full package only when its release track is unambiguous."""
+    import package_metadata
+
+    mods = {mod["id"]: mod for mod in registry}
+    previous_rows = {row["id"]: row for row in (previous or {}).get("mods", [])}
+    tracks = {}
+    for mod in registry:
+        key = (mod["repository"], mod["tagPrefix"])
+        tracks[key] = tracks.get(key, 0) + 1
+    inspected = 0
+    for row in catalog["mods"]:
+        mod = mods[row["id"]]
+        scan = scans.get(row["repository"])
+        if (not scan or not scan[2] or scan[0] != row.get("repositoryId") or not mod.get("asset") or
+                mod.get("separateVersion") or tracks[(mod["repository"], mod["tagPrefix"])] != 1 or
+                row["status"] not in {"matched", "asset_changed_requires_verification", "no_matching_release"}):
+            continue
+        row.pop("unverifiedReleases", None)
+        channels = row["channels"]
+        for channel in ("stable", "prerelease"):
+            current = channels.get(channel)
+            prior_release = current or (previous_rows.get(row["id"], {}).get("channels", {}).get(channel) or {})
+            baseline = tag_parts(prior_release.get("tag") or mod.get("seedTag") or mod.get("seedVersion"))
+            published = prior_release.get("publishedAt") or ""
+            newer = []
+            for release in scan[1]:
+                parsed = tag_parts(release.get("tag_name"))
+                if (release.get("draft") is not False or not parsed or parsed[0] != mod["tagPrefix"] or
+                        release.get("tag_name") in mod.get("excludedLegacyTags", []) or
+                        (published and (release.get("published_at") or "") <= published) or
+                        (baseline and parsed[2] <= baseline[2])):
+                    continue
+                assets = [asset for asset in release.get("assets", [])
+                          if Path(asset.get("name") or "").suffix.casefold() in PACKAGE_EXTENSIONS]
+                preview = not parsed[2][1] or any(is_preview(release, asset["name"]) for asset in assets)
+                if assets and preview == (channel == "prerelease"):
+                    newer.append((parsed[2], parsed[1], release, assets))
+            if not newer:
+                continue
+            newest = max(value[0] for value in newer)
+            latest = [value for value in newer if value[0] == newest]
+            _, version, release, assets = latest[0]
+            reason = "The newer release needs a verified complete package."
+            prior = current or channels.get("stable")
+            previous_asset = (prior or {}).get("asset") or {}
+            suffix = Path(previous_asset.get("name") or mod["asset"]).suffix.casefold()
+            if (len(latest) == len(assets) == 1 and not mod.get("verifiedPackages") and
+                    suffix in package_metadata.TYPES and Path(assets[0]["name"]).suffix.casefold() == suffix and
+                    prior and prior.get("packageMembership") in {"singleReleaseAsset", "publisherDeclaredIndependent"} and
+                    reader is not None):
+                promoted, _ = choose({**mod, "asset": assets[0]["name"]}, [release], True, scan[0])
+                candidate = promoted[channel]
+                if candidate and candidate.get("packageMembership") == "singleReleaseAsset":
+                    try:
+                        proof, used_cache = package_metadata.verify_asset_change(
+                            row, prior, candidate, cache, reader, allow_download=inspected < 12)
+                        inspected += not used_cache
+                        if proof:
+                            channels[channel] = candidate
+                            row["status"] = "matched"
+                            continue
+                    except package_metadata.Rejected as error:
+                        reason = str(error)
+                        inspected += 1
+            row.setdefault("unverifiedReleases", {})[channel] = {
+                "tag": release["tag_name"], "version": version, "reason": reason
+            }
+        row["installationStatus"] = installation_status(row, channels, row["status"])
+    return inspected
+
+
+def scope_release_metadata(catalog, scope=None):
+    """Attach dependencies to the release providing the matching evidence."""
+    known = {}
+    for row in catalog["mods"]:
+        names = [row["name"], *row.get("aliases", [])]
+        for release in row.get("channels", {}).values():
+            if release:
+                names.extend((release.get("identity", {}).get("assembly"),
+                              release.get("packageMetadata", {}).get("assembly")))
+        if Path(row.get("asset") or "").suffix.casefold() == ".dll":
+            names.append(Path(row["asset"]).stem)
+        for name in names:
+            if name:
+                known.setdefault(folded(name), set()).add(row["id"])
+
+    for row in catalog["mods"]:
+        if scope and row["repository"] not in scope:
+            continue
+        channels = row.get("channels", {})
+        stable = channels.get("stable")
+        if stable:
+            declared = tag_parts((stable.get("packageMetadata") or {}).get("declaredVersion"))
+            if declared and not declared[0] and not declared[2][1]:
+                preview = channels.get("prerelease")
+                stable["version"] = declared[1]
+                stable["versionSource"] = "melonInfo"
+                if not preview or declared[2] > (tag_parts(preview.get("version")) or ("", "", ()))[2]:
+                    channels["prerelease"] = stable
+                channels["stable"] = None
+        for release in channels.values():
+            if not release:
+                continue
+            metadata = release.get("packageMetadata") or {}
+            asset = release.get("asset") or {}
+            seed = tag_parts(row.get("seedVersion"))
+            actual = tag_parts(release.get("version"))
+            source_tag = row.get("seedTag")
+            release_tag = tag_parts(release.get("tag"))
+            source_asset = row.get("asset")
+            same_asset = ((asset.get("name") or "").casefold() == source_asset.casefold() if source_asset
+                          else release.get("reviewedAsset") is True)
+            same_discovery_release = (same_asset and
+                                      (release.get("tag") == source_tag if source_tag and source_tag.casefold() != "latest" else
+                                       seed and ((actual and seed[2] == actual[2]) or
+                                                 (release_tag and seed[2] == release_tag[2]))))
+            required = {name.casefold(): name for name in
+                        (row.get("dependencies", []) if same_discovery_release else [])}
+            for name in metadata.get("assemblyReferences", []):
+                owners = known.get(folded(name), set())
+                if len(owners) == 1 and row["id"] not in owners:
+                    required[name.casefold()] = name
+            for name in [*metadata.get("requiredMods", []), *metadata.get("contentDependencies", [])]:
+                required[name.casefold()] = name
+            if metadata.get("contentRequiresDlc"):
+                release["requiresDlc"] = True
+            if (metadata.get("includesModComponent") or any(
+                    Path(member.get("name") or "").suffix.casefold() == ".modcomponent"
+                    for member in (asset, *release.get("otherAssets", [])))):
+                required["modcomponent"] = "ModComponent"
+            optional = {name.casefold(): name for name in
+                        [*release.get("optionalDependencies", []), *metadata.get("optionalMods", [])]}
+            release["dependencies"] = sorted((name for key, name in required.items() if key not in optional),
+                                             key=str.casefold)
+            if optional:
+                release["optionalDependencies"] = sorted(optional.values(), key=str.casefold)
+        row["installationStatus"] = installation_status(row, channels, row["status"])
+
+
 def apply_package_size_policy(release):
     if not release:
         return release
@@ -731,11 +872,11 @@ def observed_versions(mod, releases):
             continue
         tag = release.get("tag_name") or ""
         parsed = tag_parts(tag)
-        channel = "prerelease" if release.get("prerelease") or (parsed and not parsed[2][1]) else "stable"
         for raw in release.get("assets", []):
             asset = release_asset(mod["repository"], tag, raw)
             if not asset or asset["sha256"]:
                 continue
+            channel = "prerelease" if is_preview(release, asset["name"]) or (parsed and not parsed[2][1]) else "stable"
             for record in observations:
                 if (record.get("tag"), record.get("assetId"), record.get("asset"), record.get("size")) != (
                         tag, asset["id"], asset["name"], asset["size"]):
@@ -948,8 +1089,9 @@ def main():
     )
     compatibility_report = {"publisherRecords": len(publisher_results), "additionalRestRequests": 0}
     package_report = None
+    import package_metadata
+    metadata_cache = {}
     if args.package_reader:
-        import package_metadata
 
         metadata_cache_file = work_cache / "package-metadata.json"
         try:
@@ -959,10 +1101,10 @@ def main():
         package_report = package_metadata.enrich(
             catalog, previous, metadata_cache, args.package_reader.resolve(), scope or None
         )
-        for row in catalog["mods"]:
-            channels = row.get("channels", {})
-            if any(release and release.get("alternativeAssets") for release in channels.values()):
-                row["installationStatus"] = installation_status(row, channels, row.get("status"))
+    rename_inspections = reconcile_new_assets(catalog, active, scanned, metadata_cache, args.package_reader, previous)
+    scope_release_metadata(catalog, scope or None)
+    if package_report is not None:
+        package_report["assetChangeInspections"] = rename_inspections
         write(metadata_cache_file, metadata_cache, limit=16 * 1024 * 1024)
     event = None
     if args.release_event_id is not None:
@@ -970,6 +1112,7 @@ def main():
                                     args.release_event_id, args.replay_id)
     registry_verified = sum(value is not None for value in scanned.values())
     legacy_report = None
+    browse_collection = collection_doc
     if args.legacy and any(scanned.values()):
         import legacy_catalog_projection as projection
 
@@ -988,6 +1131,7 @@ def main():
         )
         legacy_report = projection.audit(collection_doc, legacy_previous, owned, extended, owned_valid)
         community_metadata.project_collection(owned, publisher_results, catalog)
+        browse_collection = owned
         report_dir = work_cache / "legacy-preview"
         write(report_dir / "catalog.json", owned)
         write(report_dir / "extended-community.json", extended, limit=2 * 1024 * 1024)
@@ -996,6 +1140,9 @@ def main():
                 write(end / "catalog.json", owned)
             if not scope or extended != legacy_previous:
                 write(legacy_path, extended, limit=2 * 1024 * 1024)
+    if community_rows and effective_policy.get("currentVersion"):
+        catalog["browse"] = {"community": community_rows, "policy": effective_policy,
+                             "collection": browse_collection}
     write(cache_file, client.cache, limit=64 * 1024 * 1024)
     if args.only_repository is None:
         write(cursor_file, {"nextRepository": next_repo, "retryAt": client.retry_at})

@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from urllib.request import Request, urlopen
 from package_size_policy import supported_size
+from release_channels import is_preview
 
 ROOT = Path(__file__).resolve().parents[1]
 STABLE = re.compile(r"v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$")
@@ -17,7 +18,7 @@ def refresh(catalog, releases):
         candidates = []
         for release in releases(repository[1]):
             version = STABLE.fullmatch(release["tag_name"])
-            if not version or release["draft"] or release["prerelease"]:
+            if not version or release["draft"] or is_preview(release, mod["asset"]):
                 continue
             assets = [asset for asset in release["assets"] if asset["name"] == mod["asset"]
                       and asset["state"] == "uploaded" and supported_size(asset["name"], asset["size"])

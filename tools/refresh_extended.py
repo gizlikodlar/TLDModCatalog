@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+from release_channels import is_preview
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
@@ -108,7 +109,7 @@ def build(mods, policy, previous, lookup, previous_repositories=None):
             continue
         compatible = {}
         for release in releases:
-            if release.get("draft") or release.get("prerelease"):
+            if release.get("draft") or is_preview(release, filename):
                 continue
             tag = release.get("tag_name", "")
             if not tag.startswith(prefix):

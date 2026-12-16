@@ -169,12 +169,38 @@ def inspect_dll(reader, path):
     return json.loads(result.stdout)
 
 
+def inspect_content(archive, member):
+    # The game's validator also verifies every nested member before staging.
+    if member.file_size > METADATA_BYTES:
+        return {}
+    with archive.open(member) as source, zipfile.ZipFile(source) as content:
+        manifests = [item for item in content.infolist() if item.filename.casefold() == "buildinfo.json"]
+        if not manifests:
+            return {}
+        if len(manifests) != 1 or manifests[0].file_size > 64 * 1024:
+            raise Rejected("invalid_component_manifest")
+        try:
+            with content.open(manifests[0]) as stream:
+                info = json.loads(stream.read(64 * 1024 + 1))
+        except (UnicodeError, json.JSONDecodeError) as error:
+            raise Rejected("invalid_component_manifest") from error
+        dependencies = info.get("Requires", []) if isinstance(info, dict) else None
+        if (not isinstance(dependencies, list) or len(dependencies) > 32 or
+                any(not isinstance(name, str) or len(name) > 100 for name in dependencies) or
+                type(info.get("RequiresDLC", False)) is not bool):
+            raise Rejected("invalid_component_manifest")
+        return {"dependencies": [name.strip() for name in dependencies if name.strip()],
+                "requiresDlc": info.get("RequiresDLC", False)}
+
+
 def examine(plan, reader):
     _, url, size, expected, suffix = plan
     with tempfile.TemporaryDirectory(prefix="catalog-package-") as temp:
         package = Path(temp) / ("package" + suffix)
         sha256 = download(url, package, size, expected)
         binaries = []
+        members = []
+        components = []
         if suffix == ".dll":
             metadata = inspect_dll(reader, package)
             if metadata:
@@ -182,7 +208,12 @@ def examine(plan, reader):
         else:
             try:
                 with zipfile.ZipFile(package) as archive:
-                    for member in archive_dlls(archive):
+                    dlls = archive_dlls(archive)
+                    for member in archive.infolist():
+                        if member.orig_filename.casefold().endswith(".modcomponent"):
+                            members.append(member.orig_filename.replace("\\", "/"))
+                            components.append(inspect_content(archive, member))
+                    for member in dlls:
                         local = Path(temp) / "member.dll"
                         if shutil.disk_usage(local.parent).free < member.file_size:
                             raise Rejected("insufficient_disk_space")
@@ -198,7 +229,7 @@ def examine(plan, reader):
                 if str(error) == "metadata_reader_failed":
                     raise
                 return {"assetSha256": sha256, "rejected": str(error)}
-        return {"assetSha256": sha256, "binaries": binaries}
+        return {"assetSha256": sha256, "binaries": binaries, "members": members, "components": components}
 
 
 def normalized(value):
@@ -207,6 +238,68 @@ def normalized(value):
 
 def reviewed_identity(release):
     return {} if release.get("identitySource") == "packageMetadata" else release.get("identity") or {}
+
+
+def verify_asset_change(row, prior, candidate, cache, reader, allow_download):
+    """Bind a changed asset to its verified predecessor and the new GitHub digest."""
+    plan = asset_plan(row["repository"], candidate)
+    asset = candidate["asset"]
+    if (not plan[3] or not candidate.get("releaseId") or not asset.get("id") or
+            candidate["releaseId"] == prior.get("releaseId") or asset["id"] == prior["asset"].get("id")):
+        raise Rejected("The new release has no distinct asset identity and published SHA-256.")
+    previous_digest = (prior.get("packageMetadata") or {}).get("assetSha256")
+    if not SHA256.fullmatch(previous_digest or ""):
+        raise Rejected("The previous package identity could not be verified.")
+    reused = True
+
+    def inspect(release, package_plan):
+        nonlocal reused
+        key = json.dumps((CACHE_VERSION, package_plan[0]), separators=(",", ":"))
+        verified = cache.get(key)
+        if verified is None or "components" not in verified or (
+                verified.get("binaries") and "assemblyReferences" not in verified["binaries"][0]):
+            if not allow_download:
+                raise Rejected("The new package is awaiting static inspection.")
+            try:
+                verified = examine(package_plan, reader)
+            except (Rejected, OSError, ValueError, subprocess.TimeoutExpired) as error:
+                raise Rejected("Static inspection of the release asset failed: " + str(error)) from error
+            reused = False
+            cache[key] = verified
+        try:
+            metadata = select_result(row, release, verified)
+        except Rejected as error:
+            raise Rejected("The release asset has no unambiguous mod identity.") from error
+        binaries = [item for item in verified["binaries"] if item["declaresMod"]]
+        if len(binaries) != 1:
+            raise Rejected("The release asset contains more than one mod entry point.")
+        return verified, metadata, binaries[0]
+
+    before, _, old_mod = inspect(prior, asset_plan(row["repository"], prior))
+    after, metadata, new_mod = inspect(candidate, plan)
+    source_names = {normalized(name) for name in [row["name"], *row.get("aliases", [])]}
+    publisher = {item.strip().casefold() for item in (row.get("author") or "").split(",") if item.strip()}
+    new_author = {item.strip().casefold() for item in (new_mod.get("modAuthor") or "").split(",") if item.strip()}
+    if (before["assetSha256"] != previous_digest or after["assetSha256"] != plan[3] or
+            normalized(new_mod.get("modName")) not in source_names or
+            normalized(new_mod.get("modName")) != normalized(old_mod.get("modName")) or
+            new_mod["assembly"].casefold() != old_mod["assembly"].casefold() or
+            not publisher or not publisher <= new_author or
+            new_mod.get("modAuthor") != old_mod.get("modAuthor") or
+            (new_mod.get("modVersion") or "").lower().removeprefix("v") != candidate.get("version")):
+        raise Rejected("The new package does not match the prior mod, publisher or release version.")
+    def components(verified):
+        return {PurePosixPath(member).name.casefold() for member in verified["members"]
+                if PurePosixPath(member).suffix.casefold() == ".modcomponent"}
+    if not components(before) <= components(after):
+        raise Rejected("The new archive does not include the prior package's content components.")
+    candidate["packageMetadata"] = metadata
+    candidate["identity"] = {"name": new_mod["modName"], "author": new_mod["modAuthor"], "assembly": new_mod["assembly"]}
+    predecessor = {"name": prior["asset"]["name"], "tag": prior["tag"], "version": prior["version"],
+                   "assetId": prior["asset"]["id"], "releaseId": prior["releaseId"],
+                   "size": prior["asset"]["size"], "sha256": previous_digest}
+    candidate["verifiedPredecessors"] = [predecessor, *prior.get("verifiedPredecessors", [])][:16]
+    return True, reused
 
 
 def collection_identity(row, release, metadata):
@@ -232,6 +325,7 @@ def select_result(row, release, verified):
         candidates = [item for item in candidates if normalized(item.get("modName")) in name_hints]
     if len(candidates) > 1:
         fields = ("assembly", "modName", "modVersion", "modAuthor", "references", "requirements",
+                  "assemblyReferences", "requiredMods", "optionalMods",
                   "unsupportedRequirement")
         first = candidates[0]
         if any(any(candidate.get(field) != first.get(field) for field in fields) for candidate in candidates[1:]):
@@ -245,6 +339,16 @@ def select_result(row, release, verified):
             "assemblyReference": references[0] if len(references) == 1 else None,
             "publisherBuildVersion": identity.get("builtWithMelonLoader"),
             "requirements": main["requirements"], "unsupportedRequirement": main["unsupportedRequirement"]}
+    for key in ("assemblyReferences", "requiredMods", "optionalMods"):
+        if key in main:
+            result[key] = main[key]
+    if main.get("modVersion"):
+        result["declaredVersion"] = main["modVersion"]
+    if any(PurePosixPath(member).suffix.casefold() == ".modcomponent" for member in verified.get("members", [])):
+        result["includesModComponent"] = True
+    if components := verified.get("components"):
+        result["contentDependencies"] = sorted({name for info in components for name in info.get("dependencies", [])})
+        result["contentRequiresDlc"] = any(info.get("requiresDlc") for info in components)
     if "collection" in row.get("origins", []) and "modAuthor" in main:
         declared = {"name": main.get("modName"), "version": main.get("modVersion"), "author": main["modAuthor"]}
         result["declaredIdentity"] = declared if all(
@@ -305,6 +409,7 @@ def review_alternate_zip(row, release, primary, old, cache):
 def enrich(catalog, previous, cache, reader, scope=None, workers=6):
     previous_rows = {row["id"]: row for row in previous.get("mods", [])}
     stats, plans, assignments, validations = collections.Counter(), {}, [], []
+    dependency_refreshes = 0
     for row in catalog["mods"]:
         if scope and row["repository"] not in scope:
             continue
@@ -335,7 +440,13 @@ def enrich(catalog, previous, cache, reader, scope=None, workers=6):
                             (not plan[3] or old_metadata.get("assetSha256") == plan[3])):
                         release["packageMetadata"] = old_metadata
                         stats["reusedPublished"] += 1
-                        continue
+                        version_changed = release.get("version") != row.get("seedVersion")
+                        if ("assemblyReferences" in old_metadata or not row.get("dependencies") or not version_changed or
+                                dependency_refreshes >= 12):
+                            continue
+                        dependency_refreshes += 1
+                        if key in cache and any("assemblyReferences" not in binary for binary in cache[key].get("binaries", [])):
+                            plans[key] = plan
                 except Rejected:
                     pass
             assignments.append((row, release, key))

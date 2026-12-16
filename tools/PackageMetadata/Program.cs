@@ -17,11 +17,13 @@ try
     var metadata = pe.GetMetadataReader();
     if (!metadata.IsAssembly) return 2;
     var assembly = metadata.GetAssemblyDefinition();
-    var references = metadata.AssemblyReferences
-        .Select(metadata.GetAssemblyReference)
+    var assemblyReferences = metadata.AssemblyReferences.Select(metadata.GetAssemblyReference).ToArray();
+    var references = assemblyReferences
         .Where(reference => metadata.GetString(reference.Name) == "MelonLoader")
         .Select(reference => reference.Version.ToString()).Distinct().ToArray();
     var requirements = new List<object>();
+    var requiredMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var optionalMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     var declaresMod = false;
     string modName = null;
     string modVersion = null;
@@ -40,6 +42,21 @@ try
             continue;
         switch (metadata.GetString(type.Name))
         {
+            case "MelonAdditionalDependenciesAttribute":
+            case "MelonOptionalDependenciesAttribute":
+                var dependencies = metadata.GetString(type.Name) == "MelonOptionalDependenciesAttribute"
+                    ? optionalMods : requiredMods;
+                var dependencyArguments = metadata.GetBlobReader(attribute.Value);
+                if (dependencyArguments.ReadUInt16() != 1) throw new BadImageFormatException();
+                int dependencyCount = dependencyArguments.ReadInt32();
+                if (dependencyCount is < -1 or > 64) throw new BadImageFormatException();
+                for (int i = 0; i < dependencyCount; i++)
+                {
+                    string dependency = dependencyArguments.ReadSerializedString();
+                    if (!string.IsNullOrWhiteSpace(dependency) && dependency.Length <= 100)
+                        dependencies.Add(dependency.Trim());
+                }
+                break;
             case "MelonInfoAttribute":
                 declaresMod = true;
                 var info = metadata.GetBlobReader(attribute.Value);
@@ -95,6 +112,9 @@ try
         modVersion,
         modAuthor,
         references,
+        assemblyReferences = assemblyReferences.Select(reference => metadata.GetString(reference.Name)).ToArray(),
+        requiredMods,
+        optionalMods,
         requirements,
         unsupportedRequirement
     }));

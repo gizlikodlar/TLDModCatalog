@@ -69,6 +69,52 @@ def release(tag, *names, draft=False, preview=False, repo="test-owner/weather"):
 
 
 class CentralCatalogTests(unittest.TestCase):
+    def test_prerelease_metadata_cannot_replace_stable(self):
+        target = mod()
+        for preview in (
+            release("v2.0.0-alpha.1", target["asset"]),
+            release("v2.0.0", target["asset"], preview=True),
+            {**release("v2.0.0", target["asset"]), "name": "2.0.0 Beta"},
+        ):
+            channels, _ = catalog.choose(target, [preview, release("v1.0.0", target["asset"])], True)
+            self.assertEqual("v1.0.0", channels["stable"]["tag"])
+            self.assertEqual(preview["tag_name"], channels["prerelease"]["tag"])
+            preview_only, _ = catalog.choose(target, [preview], True)
+            self.assertIsNone(preview_only["stable"])
+
+    def test_unknown_file_change_does_not_assert_current(self):
+        target = catalog.merge([], [mod(asset="WeatherTweaks.zip")])[0]
+        old = release("v1.0.0", target["asset"])
+        new = release("v2.0.0", "NewWeatherPackage.zip")
+        new["published_at"] = "2026-12-15T12:00:00Z"
+        generated, scans, _ = catalog.publish([target], {}, OfflineUpstream([new, old]))
+        catalog.reconcile_new_assets(generated, [target], scans, {}, None)
+        row = generated["mods"][0]
+        self.assertEqual("v1.0.0", row["channels"]["stable"]["tag"])
+        self.assertEqual("v2.0.0", row["unverifiedReleases"]["stable"]["tag"])
+
+    def test_shared_track_never_uses_another_mod_asset_for_a_rename(self):
+        first, second = catalog.merge([], [mod(), mod("Other Mod", "Other.dll")])
+        new = release("v2.0.0", "Other.dll")
+        old = release("v1.0.0", "WeatherTweaks.dll", "Other.dll")
+        generated, scans, _ = catalog.publish([first, second], {}, OfflineUpstream([new, old]))
+        catalog.reconcile_new_assets(generated, [first, second], scans, {}, None)
+        self.assertTrue(all("unverifiedReleases" not in row for row in generated["mods"]))
+
+    def test_release_dependencies_are_scoped_by_exact_tag_and_inspection(self):
+        target = catalog.merge([], [mod(asset="WeatherTweaks.zip")])[0]
+        target["dependencies"] = ["Legacy Dependency"]
+        old = release("v1.0.0", "WeatherTweaks.zip")
+        new = release("v2.0.0", "WeatherTweaks.zip", preview=True)
+        generated, _, _ = catalog.publish([target], {}, OfflineUpstream([new, old]))
+        channels = generated["mods"][0]["channels"]
+        channels["prerelease"]["packageMetadata"] = {"requiredMods": ["New Dependency", "Optional Addon"],
+                                                    "optionalMods": ["Optional Addon"]}
+        catalog.scope_release_metadata(generated)
+        self.assertEqual(["Legacy Dependency"], channels["stable"]["dependencies"])
+        self.assertEqual(["New Dependency"], channels["prerelease"]["dependencies"])
+        self.assertEqual(["Optional Addon"], channels["prerelease"]["optionalDependencies"])
+
     def test_game_variants_survive_repeated_publication(self):
         target = catalog.merge([], [mod()])[0]
         item = release("v1.0.0", target["asset"], "Legacy.zip")
@@ -489,6 +535,21 @@ class CentralCatalogTests(unittest.TestCase):
         self.assertIsNone(client.fetch(url, github=True))
         self.assertEqual(2, client.requests)
         self.assertEqual(1, client.deferred)
+
+    def test_release_cache_missing_title_is_refreshed_before_channel_selection(self):
+        url = "https://api.github.com/repos/test-owner/weather/releases"
+        cached_release = release("v2.0.0", "WeatherTweaks.dll")
+        client = catalog.Client({url: {"etag": '"old"', "value": [cached_release]}}, "fixture")
+
+        class Reply:
+            def open(self, request, timeout):
+                self_outer.assertIsNone(request.get_header("If-none-match"))
+                raise HTTPError(url, 404, "", {}, None)
+
+        self_outer = self
+        client.opener = Reply()
+        self.assertIsNone(client.fetch(url, github=True))
+        self.assertEqual(0, client.conditionals)
 
 
 if __name__ == "__main__":
