@@ -38,6 +38,23 @@ def release(tag, *names, draft=False, preview=False, repo="test-owner/weather"):
 
 
 class CentralCatalogTests(unittest.TestCase):
+    def test_aliases_are_retained_without_crossing_shared_repository_asset_tracks(self):
+        one = {"Name": "FirstTechnical", "DisplayName": "First Mod", "Version": "1.0.0",
+               "ModUrl": "https://github.com/test-owner/weather",
+               "Download": "https://github.com/test-owner/weather/releases/download/v1.0.0/First.dll"}
+        two = {**one, "Name": "SecondTechnical", "DisplayName": "Second Mod",
+               "Download": one["Download"].replace("First.dll", "Second.dll")}
+        ambiguous = {**one, "Name": "UnknownTechnical", "Download": "https://github.com/test-owner/weather/releases/latest"}
+        master = catalog.merge([], [catalog.community_mod(one), catalog.community_mod(two)])
+        ids = [row["id"] for row in master]
+        unresolved = catalog.remember_catalog_aliases(master, [one, two, ambiguous])
+        self.assertEqual(ids, [row["id"] for row in master])
+        self.assertEqual({"First.dll": ["FirstTechnical"], "Second.dll": ["SecondTechnical"]},
+                         {row["asset"]: row["aliases"] for row in master})
+        self.assertEqual(["UnknownTechnical"], [row["name"] for row in unresolved])
+        catalog.remember_catalog_aliases(master, [one, two])
+        self.assertEqual(2, sum(len(row["aliases"]) for row in master))
+
     def test_catalog_sync_uses_workflow_schedule_and_rolls_over_midnight(self):
         workflow = (catalog.ROOT / ".github/workflows/refresh-unified-catalog.yml").read_text(encoding="utf-8")
         now = catalog.dt.datetime.fromisoformat("2026-12-15T23:37:00+00:00")

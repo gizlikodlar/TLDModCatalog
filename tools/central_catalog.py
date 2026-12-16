@@ -246,6 +246,35 @@ def sync_registry(master, collection, accepted, removed):
     return master
 
 
+def remember_catalog_aliases(master, community):
+    """Attach the names from one source record only to its unambiguous asset track."""
+    unresolved = []
+    for raw in community:
+        item = community_mod(raw)
+        if item is None:
+            unresolved.append({"name": raw.get("Name"), "reason": "no GitHub repository identity"})
+            continue
+        family = asset_family(item["asset"], item["seedVersion"])
+        matches = [row for row in registry_matches(master, item) if family and
+                   row["tagPrefix"] == item["tagPrefix"] and
+                   asset_family(row["asset"], row["seedVersion"]) == family]
+        if len(matches) != 1:
+            unresolved.append({"name": raw.get("Name"), "repository": item["repository"],
+                               "reason": "no unique registry asset track"})
+            continue
+        row = matches[0]
+        names = {row["name"].casefold()}
+        aliases = []
+        for value in [*row.get("aliases", []), raw.get("Name"), raw.get("DisplayName")]:
+            if isinstance(value, str) and 0 < len(value.strip()) <= 240 and value.strip().casefold() not in names:
+                value = value.strip()
+                names.add(value.casefold())
+                aliases.append(value)
+        if aliases:
+            row["aliases"] = aliases
+    return unresolved
+
+
 def merge(master, candidates):
     for item in (candidate for candidate in candidates if candidate is not None):
         repo, name, asset = item["repository"], item["name"], item["asset"]
@@ -817,11 +846,12 @@ def main():
     if not scope:
         master = sync_registry(master, collection, discovery, removed if discovery is not None else [])
     previous = read(out_file, {})
+    community_rows = discovery if discovery is not None else legacy_previous.get("community", [])
+    alias_unresolved = remember_catalog_aliases(master, community_rows) if not scope else []
     active = [mod for mod in master if not mod.get("communityInactive") or registry_protected(mod)]
     catalog, scanned, next_repo = publish(active, previous, client, scope or None, cursor.get("nextRepository"))
     own_metadata = read(end / "modlist.json", {})
     own_rows = own_metadata.get("mods", []) if isinstance(own_metadata, dict) else []
-    community_rows = discovery if discovery is not None else legacy_previous.get("community", [])
     import refresh_extended
     policy = client.fetch(refresh_extended.POLICY) if discovery is not None else None
     effective_policy = policy if isinstance(policy, dict) and policy.get("currentVersion") else legacy_previous.get("policy", {})
@@ -899,6 +929,8 @@ def main():
               "verifiedRegistryRepositories": registry_verified,
               "discovery": "disabled" if args.no_discovery or scope else "available" if discovery is not None else "unavailable",
               "communitySync": stats, "activeMods": len(active), "developerCompatibility": compatibility_report,
+              "catalogAliases": sum(len(row.get("aliases", [])) for row in catalog["mods"]),
+              "unresolvedAliasSources": alias_unresolved,
               "packageMetadata": package_report,
               "requests": client.requests, "notModified": client.not_modified, "failures": client.failures,
               "deferred": client.deferred, "limit": client.limit, "firstUsed": client.first_used,
