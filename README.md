@@ -98,6 +98,10 @@ In the publisher collection, the displayed author comes from the collection entr
 
 For releases with separate components, a reviewed package record identifies each required asset by exact name and SHA-256. Release-specific membership and variants are scoped to that release. A version match can coexist with incomplete package membership, so consumers must continue applying installer verification and must not construct a partial install from a version result. Separate local observations of assets without a published digest never become trusted install or update metadata. Compatibility remains scoped to the version that was tested.
 
+Record packages for different game versions in `gameVariants` under the reviewed entry for the exact tag. Each alternative includes its asset name, SHA-256, mod version, game version bounds and, when necessary, `manualOnly`. Publication checks the primary and every alternative against the current GitHub assets, rejects overlapping game ranges and requires a new review when a package changes or a new package appears. The public catalog keeps required files in `otherAssets` and alternatives in `gameVariants`.
+
+`package-size-policy.json` supplies the limits shared with the Manager and its transaction helper. The catalog accepts DLL assets up to 512 MiB and archives up to 1 GiB. Its ZIP inspection limits expanded contents to 2 GiB and reads at most 64 MiB of CLR metadata per assembly. Downloads, hashing and extracted DLL copies use streams.
+
 The optional Windows inspection tool in `tools/inspect_catalog_packages.py` checks official release bytes against the cached GitHub digest and reads assembly attributes with a locally supplied Mono.Cecil DLL. It never executes the inspected binaries. It also records bounded observations for content packages and assets without published digests. Keep these and downloaded packages local. Routine catalog publication does not require the inspection tool.
 
 The optional observedGitHubVersions field reports version metadata read from an official asset without a published digest. It describes the dated inspection and is never an update decision or a verified installation plan.

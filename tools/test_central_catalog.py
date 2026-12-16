@@ -1,7 +1,38 @@
+import copy
 import unittest
 from urllib.error import HTTPError
 
 import central_catalog as catalog
+from package_size_policy import ARCHIVE_BYTES, DLL_BYTES, supported_size
+
+
+class PackageSizePolicyTests(unittest.TestCase):
+    def test_dll_and_archive_limits_are_inclusive(self):
+        self.assertTrue(supported_size("Mod.dll", DLL_BYTES))
+        self.assertFalse(supported_size("Mod.dll", DLL_BYTES + 1))
+        self.assertTrue(supported_size("Mod.7z", ARCHIVE_BYTES))
+        self.assertFalse(supported_size("Mod.7z", ARCHIVE_BYTES + 1))
+
+    def test_generic_single_dll_uses_current_limit(self):
+        target = mod()
+        item = release("v1.0.0", target["asset"])
+        for size, blocked in ((128_483_840, False), (DLL_BYTES + 1, True)):
+            item["assets"][0]["size"] = size
+            channels, status = catalog.choose(target, [item], True)
+            self.assertEqual("matched", status)
+            self.assertEqual(blocked, bool(channels["stable"].get("installationBlockers")))
+
+    def test_legacy_size_marker_preserves_other_blockers(self):
+        release = {"asset": {"name": "Mod.dll", "size": DLL_BYTES}, "packageMembership": "manualOversizeDll"}
+        self.assertEqual(catalog.apply_package_size_policy(release)["packageMembership"], "singleReleaseAsset")
+        release["installationBlockers"] = ["Unsupported content"]
+        self.assertEqual(catalog.apply_package_size_policy(release)["packageMembership"], "manualOversizeDll")
+
+    def test_required_split_files_use_combined_limit(self):
+        release = {"asset": {"name": "Mod.dll", "size": DLL_BYTES},
+                   "otherAssets": [{"name": "Mod.modcomponent", "size": ARCHIVE_BYTES}],
+                   "packageMembership": "publisherDeclaredMembers"}
+        self.assertIn("installationBlockers", catalog.apply_package_size_policy(release))
 
 
 class OfflineUpstream:
@@ -38,6 +69,42 @@ def release(tag, *names, draft=False, preview=False, repo="test-owner/weather"):
 
 
 class CentralCatalogTests(unittest.TestCase):
+    def test_game_variants_survive_repeated_publication(self):
+        target = catalog.merge([], [mod()])[0]
+        item = release("v1.0.0", target["asset"], "Legacy.zip")
+        item["assets"][1]["digest"] = "sha256:" + "b" * 64
+        target["verifiedPackages"] = [{
+            "asset": target["asset"], "sha256": "a" * 64, "membershipTag": "v1.0.0",
+            "version": "1.0.0", "versionSource": "melonInfo", "identity": {"name": target["name"]},
+            "packageMembership": "singleReleaseAsset", "minimumGame": "2.60", "requiresDlc": True,
+            "gameVariants": [{"name": "Legacy.zip", "sha256": "b" * 64, "version": "1.1.0-alpha.1",
+                              "minimumGame": "2.55", "maximumGame": "2.55", "manualOnly": True}],
+        }]
+        first, _, _ = catalog.publish([target], {}, OfflineUpstream([item]))
+        second, _, _ = catalog.publish([target], first, OfflineUpstream([item]))
+        stable = second["mods"][0]["channels"]["stable"]
+        self.assertEqual(first["mods"][0]["channels"], second["mods"][0]["channels"])
+        self.assertEqual("singleReleaseAsset", stable["packageMembership"])
+        self.assertEqual([], stable["otherAssets"])
+        self.assertEqual("2.60", stable["minimumGame"])
+        self.assertTrue(stable["requiresDlc"])
+        self.assertTrue(stable["gameVariants"][0]["manualOnly"])
+        self.assertEqual("b" * 64, stable["gameVariants"][0]["asset"]["expectedSha256"])
+
+        changed_archive = copy.deepcopy(item)
+        changed_archive["assets"][1]["digest"] = "sha256:" + "c" * 64
+        added_member = release("v1.0.0", target["asset"], "Legacy.zip", "Unreviewed.modcomponent")
+        added_member["assets"][1]["digest"] = "sha256:" + "b" * 64
+        for invalid in (changed_archive, added_member):
+            result, _, _ = catalog.publish([target], second, OfflineUpstream([invalid]))
+            self.assertEqual("asset_changed_requires_verification", result["mods"][0]["status"])
+            self.assertIsNone(result["mods"][0]["channels"]["stable"])
+
+        target["verifiedPackages"][0]["gameVariants"][0]["maximumGame"] = "2.60"
+        result, status = catalog.choose(target, [item], True, 100)
+        self.assertEqual("asset_changed_requires_verification", status)
+        self.assertIsNone(result["stable"])
+
     def test_aliases_are_retained_without_crossing_shared_repository_asset_tracks(self):
         one = {"Name": "FirstTechnical", "DisplayName": "First Mod", "Version": "1.0.0",
                "ModUrl": "https://github.com/test-owner/weather",

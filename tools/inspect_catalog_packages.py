@@ -5,11 +5,15 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import stat
+import struct
 import subprocess
 import tempfile
 import zipfile
 
 import central_catalog as c
+from package_size_policy import EXPANDED_BYTES, METADATA_BYTES, asset_limit, supported_size
 
 
 def digest(path):
@@ -54,8 +58,8 @@ def cache_key(asset):
 
 
 def fetch(asset, directory):
-    if asset["size"] > 192 * 1024 * 1024:
-        return "Over 192 MiB local inspection limit"
+    if not supported_size(asset["name"], asset["size"]):
+        return f"Outside the package inspection size range (maximum {asset_limit(asset['name'])} bytes)"
     key = cache_key(asset)
     target = directory / "".join(str(part) for part in key)
     if asset["sha256"] and target.is_file() and target.stat().st_size == asset["size"]:
@@ -63,9 +67,11 @@ def fetch(asset, directory):
             return target
     partial = target.with_name(target.name + ".part")
     try:
+        if shutil.disk_usage(directory).free < asset["size"]:
+            return "Insufficient disk space to inspect the release asset"
         outcome = subprocess.run(
             ["curl.exe", "--fail", "--silent", "--location", "--max-redirs", "4",
-             "--proto", "=https", "--proto-redir", "=https", "--max-time", "60",
+             "--proto", "=https", "--proto-redir", "=https", "--max-time", str(60 + asset["size"] // (1024 * 1024)),
              "--max-filesize", str(asset["size"]), "--output", str(partial), asset["url"]],
             capture_output=True,
         )
@@ -80,6 +86,45 @@ def fetch(asset, directory):
 
 
 
+def bounded_clr_metadata(path):
+    """Limit CLR metadata before opening the image with Cecil."""
+    with path.open("rb") as stream:
+        dos = stream.read(64)
+        if len(dos) != 64 or dos[:2] != b"MZ":
+            return False
+        stream.seek(struct.unpack_from("<I", dos, 60)[0])
+        coff = stream.read(24)
+        if len(coff) != 24 or coff[:4] != b"PE\0\0":
+            return False
+        sections = struct.unpack_from("<H", coff, 6)[0]
+        header = stream.read(struct.unpack_from("<H", coff, 20)[0])
+        magic = struct.unpack_from("<H", header)[0] if len(header) >= 2 else 0
+        cli_offset = {0x10B: 208, 0x20B: 224}.get(magic)
+        if cli_offset is None or len(header) < cli_offset + 8:
+            return False
+        cli_rva, cli_size = struct.unpack_from("<II", header, cli_offset)
+        if cli_size < 16:
+            return False
+        for _ in range(sections):
+            section = stream.read(40)
+            if len(section) != 40:
+                return False
+            virtual, raw_size, raw_offset = struct.unpack_from("<III", section, 12)
+            start = cli_rva - virtual
+            if 0 <= start <= raw_size - 16:
+                stream.seek(raw_offset + start)
+                cli = stream.read(16)
+                return len(cli) == 16 and 0 < struct.unpack_from("<I", cli, 12)[0] <= METADATA_BYTES
+        return False
+
+
+def safe_zip_entry(entry):
+    parts = entry.filename.rstrip("/").split("/")
+    return not (entry.flag_bits & 1 or stat.S_ISLNK(entry.external_attr >> 16) or
+                "\\" in entry.filename or ":" in entry.filename or
+                any(part in ("", ".", "..") for part in parts))
+
+
 def inspect(paths, cecil):
     dlls, structures, manifests = {}, {}, {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -88,15 +133,19 @@ def inspect(paths, cecil):
             dlls[package] = []
             structures[package] = "unverified"
             try:
+                if not supported_size(package.name, package.stat().st_size):
+                    continue
                 if package.suffix == ".dll":
+                    if not bounded_clr_metadata(package):
+                        continue
                     dlls[package].append(str(package.resolve()))
-                    structures[package] = ("singleReleaseAsset" if package.stat().st_size <= 64 * 1024**2
-                                           else "manualOversizeDll")
+                    structures[package] = "singleReleaseAsset"
                 elif package.suffix in (".zip", ".modcomponent"):
                     with zipfile.ZipFile(package) as archive:
                         entries = archive.infolist()
-                        if (len(entries) > 4096 or sum(entry.file_size for entry in entries) > 2 * 1024**3 or
-                                any(entry.flag_bits & 1 for entry in entries)):
+                        if (len(entries) > 4096 or
+                                sum(entry.file_size for entry in entries) > EXPANDED_BYTES or
+                                any(not safe_zip_entry(entry) for entry in entries)):
                             continue
                         if package.suffix == ".modcomponent":
                             info = [entry for entry in entries if entry.filename.casefold() == "buildinfo.json"]
@@ -110,11 +159,16 @@ def inspect(paths, cecil):
                             continue
                         entries = [entry for entry in entries if entry.filename.lower().endswith(".dll")]
                         for entry in entries:
-                            if not 0 < entry.file_size <= 64 * 1024**2:
+                            if not supported_size(entry.filename, entry.file_size):
                                 raise ValueError("DLL size limit")
-                            with tempfile.NamedTemporaryFile(dir=work, suffix=".dll", delete=False) as output:
-                                output.write(archive.read(entry))
-                                dlls[package].append(output.name)
+                            if shutil.disk_usage(work).free < entry.file_size:
+                                raise OSError("Insufficient disk space to inspect an archive member")
+                            with archive.open(entry) as source, tempfile.NamedTemporaryFile(dir=work, suffix=".dll", delete=False) as output:
+                                shutil.copyfileobj(source, output, length=64 * 1024)
+                                extracted = Path(output.name)
+                            if extracted.stat().st_size != entry.file_size or not bounded_clr_metadata(extracted):
+                                raise ValueError("Invalid or oversized DLL metadata")
+                            dlls[package].append(str(extracted))
             except (OSError, ValueError, NotImplementedError, zipfile.BadZipFile):
                 dlls[package] = []
         listing = work / "inputs.json"

@@ -3,6 +3,7 @@ import os
 import re
 from pathlib import Path
 from urllib.request import Request, urlopen
+from package_size_policy import supported_size
 
 ROOT = Path(__file__).resolve().parents[1]
 STABLE = re.compile(r"v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$")
@@ -19,7 +20,7 @@ def refresh(catalog, releases):
             if not version or release["draft"] or release["prerelease"]:
                 continue
             assets = [asset for asset in release["assets"] if asset["name"] == mod["asset"]
-                      and asset["state"] == "uploaded" and 0 < asset["size"] <= 64 * 1024 * 1024
+                      and asset["state"] == "uploaded" and supported_size(asset["name"], asset["size"])
                       and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", asset.get("digest") or "")]
             if len(assets) == 1:
                 candidates.append(version[1])

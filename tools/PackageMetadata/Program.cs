@@ -8,9 +8,12 @@ using System.Text.Json;
 
 try
 {
+    if (args.Length != 2 || !int.TryParse(args[1], out int maximumMetadataBytes) || maximumMetadataBytes <= 0)
+        return 1;
     using var file = File.OpenRead(args[0]);
     using var pe = new PEReader(file);
     if (!pe.HasMetadata) return 2;
+    if (pe.PEHeaders.MetadataSize > maximumMetadataBytes) return 3;
     var metadata = pe.GetMetadataReader();
     if (!metadata.IsAssembly) return 2;
     var assembly = metadata.GetAssemblyDefinition();

@@ -11,6 +11,7 @@ import uuid
 
 import community_sync
 import community_metadata
+from package_size_policy import ARCHIVE_BYTES, supported_size
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlsplit
@@ -23,6 +24,7 @@ REPO = re.compile(r"/?([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/?")
 DOWNLOAD = re.compile(r"/([^/]+/[^/]+)/releases/(?:download/(.+)|latest/download)/([^/]+)")
 VERSION = re.compile(r"v?\.?(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?(-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?", re.I)
 EXTENSIONS = {".dll", ".zip", ".rar", ".7z", ".modcomponent"}
+PACKAGE_EXTENSIONS = EXTENSIONS | {".bundle", ".unity3d", ".raw", ".dat", ".pak", ".json"}
 MAX_BYTES = 8 * 1024 * 1024
 PAGE_SIZE = 50
 MAX_PAGES = 2
@@ -485,6 +487,64 @@ def resolved_asset(asset, record, repo_id, release_id, allow_catalog):
     return {**asset, "hashes": hashes, "expectedSha256": expected,
             "hashSource": next(iter(hashes)), "communityCatalogHash": bool(pin)}
 
+def possible_package_members(assets, primary):
+    return [asset for asset in assets if asset["id"] != primary["id"] and
+            Path(asset["name"]).suffix.casefold() in PACKAGE_EXTENSIONS]
+
+
+def reviewed_package_parts(assets, primary, record, repo_id, release, allow_catalog):
+    def resolve(declarations):
+        verified = []
+        for declaration in declarations:
+            matches = [asset for asset in assets if asset["name"] == declaration["name"]]
+            if len(matches) != 1 or matches[0]["id"] == primary["id"]:
+                return None
+            asset = resolved_asset(matches[0], declaration, repo_id, release.get("id"), allow_catalog)
+            if asset is None or any(asset["id"] == previous["id"] for previous in verified):
+                return None
+            verified.append(asset)
+        return verified
+
+    members = resolve(record.get("members", []))
+    variants = record.get("gameVariants", [])
+    if members is None or len(variants) > 16:
+        return None
+    if not variants:
+        return members, []
+    if (not record.get("membershipTag") or members or
+            record["packageMembership"] not in ("singleReleaseAsset", "publisherDeclaredIndependent") or
+            len(assets) != len(release.get("assets", []))):
+        return None
+    alternatives = resolve(variants)
+    if alternatives is None or {asset["id"] for asset in alternatives} != {
+            asset["id"] for asset in possible_package_members(assets, primary)}:
+        return None
+
+    def game_range(metadata):
+        minimum, maximum = (tag_parts(metadata.get(bound)) for bound in ("minimumGame", "maximumGame"))
+        if any(metadata.get(bound) is not None and (parsed is None or parsed[0] or not parsed[2][1])
+               for bound, parsed in (("minimumGame", minimum), ("maximumGame", maximum))):
+            return None
+        lower = minimum[2][0] if minimum else (0,) * 4
+        upper = maximum[2][0] if maximum else (float("inf"),) * 4
+        return (lower, upper) if lower <= upper else None
+
+    primary_range = game_range(record)
+    if primary_range is None:
+        return None
+    ranges = [primary_range]
+    for variant in variants:
+        bounds = game_range(variant)
+        version = tag_parts(variant.get("version"))
+        if bounds is None or version is None or version[0] or Path(variant["name"]).suffix.casefold() not in EXTENSIONS or any(
+                bounds[0] <= upper and lower <= bounds[1] for lower, upper in ranges):
+            return None
+        ranges.append(bounds)
+    return members, [
+        {"asset": asset, **{key: variant[key] for key in ("version", "minimumGame", "maximumGame", "manualOnly") if key in variant}}
+        for asset, variant in zip(alternatives, variants)]
+
+
 def verified_choices(mod, releases, complete, repository_id=None):
     """Reuse static inspection only while the exact GitHub asset bytes still match."""
     records = mod.get("verifiedPackages", [])
@@ -520,16 +580,9 @@ def verified_choices(mod, releases, complete, repository_id=None):
                     source = resolved_asset(asset, record, repository_id, release.get("id"), allow_catalog)
                     if source is None:
                         continue
-                    members = []
-                    for member in record.get("members", []):
-                        found = [verified for item in assets if item["name"] == member["name"]
-                                 if (verified := resolved_asset(item, member, repository_id,
-                                                                release.get("id"), allow_catalog)) is not None]
-                        if len(found) != 1:
-                            break
-                        members.extend(found)
-                    else:
-                        evidence.append((source, record, members))
+                    parts = reviewed_package_parts(assets, source, record, repository_id, release, allow_catalog)
+                    if parts is not None:
+                        evidence.append((source, record, *parts))
             if len(evidence) > 1:
                 specific = [item for item in evidence if item[1].get("membershipTag") == tag]
                 if specific:
@@ -542,7 +595,7 @@ def verified_choices(mod, releases, complete, repository_id=None):
                 pending.add(channel)
                 continue
             _, tag, release, evidence = top[0]
-            asset, record, members = evidence[0]
+            asset, record, members, game_variants = evidence[0]
             selected[channel] = {"releaseId": release.get("id"), "tag": tag,
                                  "releaseVersion": tag_parts(tag)[1] if tag_parts(tag) else None,
                                  "version": record["version"], "versionSource": record["versionSource"],
@@ -550,6 +603,9 @@ def verified_choices(mod, releases, complete, repository_id=None):
                                  "otherAssets": members, "packageMembership": record["packageMembership"] if record.get("membershipTag") or
                                  len(release.get("assets", [])) == 1 else "requiresReview",
                                  "identity": record["identity"], "reviewedAsset": True,
+                                 **{key: record[key] for key in ("minimumGame", "maximumGame", "requiresDlc", "resourceRoot")
+                                    if key in record},
+                                 **({"gameVariants": game_variants} if game_variants else {}),
                                  **({"installationBlockers": record["installationBlockers"]}
                                     if record.get("installationBlockers") else {}),
                                  **({"variants": record["variants"]} if record.get("variants") else {}),
@@ -558,7 +614,7 @@ def verified_choices(mod, releases, complete, repository_id=None):
                                     if record.get("requiredAssembly") else {})}
     status = ("history_incomplete" if not complete else "asset_changed_requires_verification" if "stable" in pending or (pending and not selected["stable"])
               else "matched" if any(selected.values()) else "no_matching_release")
-    return selected, status
+    return {key: apply_package_size_policy(value) for key, value in selected.items()}, status
 
 
 def choose(mod, releases, complete, repository_id=None):
@@ -587,8 +643,7 @@ def choose(mod, releases, complete, repository_id=None):
             continue
         selected = matches[0]
         siblings = [asset for asset in assets if asset["id"] != selected["id"]]
-        possible_components = [asset for asset in siblings if Path(asset["name"]).suffix.casefold() in
-                               EXTENSIONS | {".bundle", ".unity3d", ".raw", ".dat", ".pak", ".json"}]
+        possible_components = possible_package_members(assets, selected)
         candidate = {"releaseId": release.get("id"), "tag": tag, "releaseVersion": version,
                      "version": None if mod["separateVersion"] else version,
                      "versionSource": "releaseTagOnly" if mod["separateVersion"] else "releaseTag",
@@ -643,7 +698,26 @@ def choose(mod, releases, complete, repository_id=None):
             if candidate:
                 candidate["version"] = None
                 candidate["versionSource"] = "releaseTagOnly"
-    return chosen, status
+    return {key: apply_package_size_policy(value) for key, value in chosen.items()}, status
+
+
+def apply_package_size_policy(release):
+    if not release:
+        return release
+    asset = release["asset"]
+    membership = release.get("packageMembership")
+    members = release.get("otherAssets", [])
+    required = [asset, *members] if membership == "publisherDeclaredMembers" else [asset]
+    oversized = any(not supported_size(item["name"], item["size"]) for item in required) or (
+        len(required) > 1 and sum(item["size"] for item in required) > ARCHIVE_BYTES)
+    blockers = list(release.get("installationBlockers", []))
+    if oversized:
+        message = "Package exceeds the supported size policy."
+        return {**release, "installationBlockers": blockers if message in blockers else blockers + [message]}
+    if (membership == "manualOversizeDll" and not blockers and not members
+            and Path(asset["name"]).suffix.casefold() == ".dll"):
+        return {**release, "packageMembership": "singleReleaseAsset"}
+    return release
 
 
 def observed_versions(mod, releases):
@@ -697,7 +771,8 @@ def installation_status(mod, channels, status):
 def publish(master, previous, client, only=None, resume=None):
     if isinstance(client, Client):
         client.timestamp_repositories = {mod["repository"] for mod in master if any(
-            record.get("catalogPin") or any(member.get("catalogPin") for member in record.get("members", []))
+            record.get("catalogPin") or any(member.get("catalogPin") for field in ("members", "gameVariants")
+                                             for member in record.get(field, []))
             for record in mod.get("verifiedPackages", []))}
     by_id = {row["id"]: row for row in previous.get("mods", [])}
     repositories = {}

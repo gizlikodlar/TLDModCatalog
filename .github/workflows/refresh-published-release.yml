@@ -38,6 +38,8 @@ jobs:
           ref: main
       - name: Build static package metadata reader
         run: dotnet build tools/PackageMetadata/PackageMetadata.csproj -c Release -o "$RUNNER_TEMP/catalog-metadata"
+      - name: Verify catalog producer and package policy
+        run: python3 -B -m unittest discover -s tools
       - name: Validate release and refresh one repository
         id: scan
         env:

@@ -18,10 +18,9 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+from package_size_policy import DLL_BYTES, EXPANDED_BYTES, METADATA_BYTES, supported_size
+
 MIB = 1024 * 1024
-DLL_LIMIT = 64 * MIB
-ZIP_LIMIT = 512 * MIB
-UNPACKED_LIMIT = 2 * 1024 * MIB
 CHUNK = 256 * 1024
 SHA256 = re.compile(r"[a-fA-F0-9]{64}\Z")
 TYPES = {".dll", ".zip"}
@@ -66,7 +65,7 @@ def asset_plan(repository, release):
             urllib.parse.unquote(parts.path).casefold() != f"/{repository}/releases/download/{tag}/{name}".casefold()):
         raise Rejected("unverified_asset_url")
     size = asset.get("size")
-    if type(size) is not int or not 0 < size <= (DLL_LIMIT if suffix == ".dll" else ZIP_LIMIT):
+    if not supported_size(name, size):
         raise Rejected("download_size_limit")
     digests = [asset.get(key) for key in ("sha256", "expectedSha256") if asset.get(key)]
     if any(not isinstance(value, str) or not SHA256.fullmatch(value) for value in digests):
@@ -85,10 +84,12 @@ def asset_plan(repository, release):
 
 
 def download(url, path, size, expected):
+    if shutil.disk_usage(path.parent).free < size:
+        raise Rejected("insufficient_disk_space")
     opener = urllib.request.build_opener(ReleaseRedirects())
     for attempt in range(2):
         digest, count = hashlib.sha256(), 0
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + max(120, 60 + size // (4 * MIB))
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "TLDModCatalog-PackageMetadata/1"})
             with opener.open(request, timeout=15) as source, path.open("wb") as output:
@@ -119,7 +120,7 @@ def download(url, path, size, expected):
 
 def archive_dlls(archive):
     entries = archive.infolist()
-    if len(entries) > 4096 or sum(member.file_size for member in entries) > UNPACKED_LIMIT:
+    if len(entries) > 4096 or sum(member.file_size for member in entries) > EXPANDED_BYTES:
         raise Rejected("zip_expanded_limit")
     paths, files, folders, dlls = set(), set(), set(), []
     for member in entries:
@@ -148,7 +149,7 @@ def archive_dlls(archive):
         else:
             files.add(path)
             if path.endswith(".dll"):
-                if member.file_size > DLL_LIMIT:
+                if member.file_size > DLL_BYTES:
                     raise Rejected("dll_size_limit")
                 dlls.append(member)
     if len(dlls) > 48:
@@ -157,9 +158,12 @@ def archive_dlls(archive):
 
 
 def inspect_dll(reader, path):
-    result = subprocess.run(["dotnet", str(reader), str(path)], capture_output=True, timeout=8, check=False)
+    result = subprocess.run(["dotnet", str(reader), str(path), str(METADATA_BYTES)],
+                            capture_output=True, timeout=8, check=False)
     if result.returncode == 2:
         return None
+    if result.returncode == 3:
+        raise Rejected("metadata_size_limit")
     if result.returncode or len(result.stdout) > 65536:
         raise Rejected("metadata_reader_failed")
     return json.loads(result.stdout)
@@ -180,6 +184,8 @@ def examine(plan, reader):
                 with zipfile.ZipFile(package) as archive:
                     for member in archive_dlls(archive):
                         local = Path(temp) / "member.dll"
+                        if shutil.disk_usage(local.parent).free < member.file_size:
+                            raise Rejected("insufficient_disk_space")
                         with archive.open(member) as source, local.open("wb") as output:
                             # The declared DLL size is bounded; reading to EOF verifies its CRC.
                             shutil.copyfileobj(source, output, CHUNK)
