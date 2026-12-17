@@ -376,8 +376,11 @@ def select_result(row, release, verified):
             result[key] = main[key]
     if main.get("modVersion"):
         result["declaredVersion"] = main["modVersion"]
-    if any(PurePosixPath(member).suffix.casefold() == ".modcomponent" for member in verified.get("members", [])):
+    component_members = sorted(member for member in verified.get("members", [])
+                               if PurePosixPath(member).suffix.casefold() == ".modcomponent")
+    if component_members:
         result["includesModComponent"] = True
+        result["componentMembers"] = component_members
     if components := verified.get("components"):
         result["contentDependencies"] = sorted({name for info in components for name in info.get("dependencies", [])})
         result["contentRequiresDlc"] = any(info.get("requiresDlc") for info in components)
@@ -472,10 +475,12 @@ def enrich(catalog, previous, cache, reader, scope=None, workers=6):
                             (not plan[3] or old_metadata.get("assetSha256") == plan[3])):
                         release["packageMetadata"] = old_metadata
                         stats["reusedPublished"] += 1
-                        if "assemblyVersion" in old_metadata or dependency_refreshes >= 12:
+                        needs_members = old_metadata.get("includesModComponent") and "componentMembers" not in old_metadata
+                        if ("assemblyVersion" in old_metadata and not needs_members) or dependency_refreshes >= 12:
                             continue
                         cached = cache.get(key)
-                        if cached is None or any("assemblyVersion" not in binary for binary in cached.get("binaries", [])):
+                        if cached is None or (needs_members and "members" not in cached) or any(
+                                "assemblyVersion" not in binary for binary in cached.get("binaries", [])):
                             plans[key] = plan
                             dependency_refreshes += 1
                 except Rejected:
