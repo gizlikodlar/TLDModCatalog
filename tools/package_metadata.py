@@ -240,6 +240,19 @@ def reviewed_identity(release):
     return {} if release.get("identitySource") == "packageMetadata" else release.get("identity") or {}
 
 
+def inspect_pinned_asset(plan, cache, reader, allow_download):
+    key = json.dumps((CACHE_VERSION, plan[0]), separators=(",", ":"))
+    verified = cache.get(key)
+    if verified is not None and "components" in verified and (
+            not verified.get("binaries") or "assemblyVersion" in verified["binaries"][0]):
+        return verified, True
+    if not allow_download:
+        raise Rejected("The package is awaiting static inspection.")
+    verified = examine(plan, reader)
+    cache[key] = verified
+    return verified, False
+
+
 def verify_asset_change(row, prior, candidate, cache, reader, allow_download):
     """Bind a changed asset to its verified predecessor and the new GitHub digest."""
     plan = asset_plan(row["repository"], candidate)
@@ -254,18 +267,11 @@ def verify_asset_change(row, prior, candidate, cache, reader, allow_download):
 
     def inspect(release, package_plan):
         nonlocal reused
-        key = json.dumps((CACHE_VERSION, package_plan[0]), separators=(",", ":"))
-        verified = cache.get(key)
-        if verified is None or "components" not in verified or (
-                verified.get("binaries") and "assemblyReferences" not in verified["binaries"][0]):
-            if not allow_download:
-                raise Rejected("The new package is awaiting static inspection.")
-            try:
-                verified = examine(package_plan, reader)
-            except (Rejected, OSError, ValueError, subprocess.TimeoutExpired) as error:
-                raise Rejected("Static inspection of the release asset failed: " + str(error)) from error
-            reused = False
-            cache[key] = verified
+        try:
+            verified, cache_hit = inspect_pinned_asset(package_plan, cache, reader, allow_download)
+        except (Rejected, OSError, ValueError, subprocess.TimeoutExpired) as error:
+            raise Rejected("Static inspection of the release asset failed: " + str(error)) from error
+        reused &= cache_hit
         try:
             metadata = select_result(row, release, verified)
         except Rejected as error:
@@ -302,6 +308,32 @@ def verify_asset_change(row, prior, candidate, cache, reader, allow_download):
     return True, reused
 
 
+def verify_stable_fallback(row, preview, candidate, cache, reader):
+    inspected = []
+    for release in (preview, candidate):
+        plan = asset_plan(row["repository"], release)
+        if not plan[3]:
+            raise Rejected("fallback_missing_expected_hash")
+        verified, _ = inspect_pinned_asset(plan, cache, reader, True)
+        if verified["assetSha256"] != plan[3]:
+            raise Rejected("fallback_hash_mismatch")
+        metadata = select_result(row, release, verified)
+        identities = {(item.get("modName"), item.get("modAuthor")) for item in verified["binaries"]
+                      if item["declaresMod"]}
+        if len(identities) != 1 or any(not part for part in next(iter(identities))):
+            raise Rejected("fallback_ambiguous_identity")
+        name, author = next(iter(identities))
+        inspected.append((normalized(name), author.casefold(), metadata))
+    (preview_name, preview_author, preview_metadata), (stable_name, stable_author, stable_metadata) = inspected
+    if (preview_name != stable_name or preview_author != stable_author or
+            preview_metadata["assembly"].casefold() != stable_metadata["assembly"].casefold() or
+            stable_name not in {normalized(name) for name in [row["name"], *row.get("aliases", [])]}):
+        raise Rejected("fallback_identity_mismatch")
+    if stable_metadata.get("unsupportedRequirement"):
+        raise Rejected("fallback_unsupported_requirement")
+    return stable_metadata
+
+
 def collection_identity(row, release, metadata):
     identity = metadata.get("declaredIdentity") or {}
     if (not reviewed_identity(release) and identity.get("author") != row.get("author") and
@@ -325,7 +357,7 @@ def select_result(row, release, verified):
         candidates = [item for item in candidates if normalized(item.get("modName")) in name_hints]
     if len(candidates) > 1:
         fields = ("assembly", "modName", "modVersion", "modAuthor", "references", "requirements",
-                  "assemblyReferences", "requiredMods", "optionalMods",
+                  "assemblyVersion", "assemblyReferences", "assemblyReferenceVersions", "requiredMods", "optionalMods",
                   "unsupportedRequirement")
         first = candidates[0]
         if any(any(candidate.get(field) != first.get(field) for field in fields) for candidate in candidates[1:]):
@@ -339,7 +371,7 @@ def select_result(row, release, verified):
             "assemblyReference": references[0] if len(references) == 1 else None,
             "publisherBuildVersion": identity.get("builtWithMelonLoader"),
             "requirements": main["requirements"], "unsupportedRequirement": main["unsupportedRequirement"]}
-    for key in ("assemblyReferences", "requiredMods", "optionalMods"):
+    for key in ("assemblyVersion", "assemblyReferences", "assemblyReferenceVersions", "requiredMods", "optionalMods"):
         if key in main:
             result[key] = main[key]
     if main.get("modVersion"):
@@ -440,13 +472,12 @@ def enrich(catalog, previous, cache, reader, scope=None, workers=6):
                             (not plan[3] or old_metadata.get("assetSha256") == plan[3])):
                         release["packageMetadata"] = old_metadata
                         stats["reusedPublished"] += 1
-                        version_changed = release.get("version") != row.get("seedVersion")
-                        if ("assemblyReferences" in old_metadata or not row.get("dependencies") or not version_changed or
-                                dependency_refreshes >= 12):
+                        if "assemblyVersion" in old_metadata or dependency_refreshes >= 12:
                             continue
-                        dependency_refreshes += 1
-                        if key in cache and any("assemblyReferences" not in binary for binary in cache[key].get("binaries", [])):
+                        cached = cache.get(key)
+                        if cached is None or any("assemblyVersion" not in binary for binary in cached.get("binaries", [])):
                             plans[key] = plan
+                            dependency_refreshes += 1
                 except Rejected:
                     pass
             assignments.append((row, release, key))

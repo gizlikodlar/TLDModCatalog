@@ -1,8 +1,10 @@
 import copy
 import unittest
 from urllib.error import HTTPError
+from unittest.mock import patch
 
 import central_catalog as catalog
+import package_metadata
 from package_size_policy import ARCHIVE_BYTES, DLL_BYTES, supported_size
 
 
@@ -33,6 +35,54 @@ class PackageSizePolicyTests(unittest.TestCase):
                    "otherAssets": [{"name": "Mod.modcomponent", "size": ARCHIVE_BYTES}],
                    "packageMembership": "publisherDeclaredMembers"}
         self.assertIn("installationBlockers", catalog.apply_package_size_policy(release))
+
+
+class StableFallbackTests(unittest.TestCase):
+    def resolve(self, previous_assembly="WeatherTweaks", previous_version="1.0.0", previous_digest="a" * 64):
+        target = catalog.merge([], [mod(tag="v1.1.0", version="1.1.0")])[0]
+        latest = release("v1.1.0", target["asset"])
+        latest["id"] = 11
+        latest["assets"][0].update(id=101, digest="sha256:" + "b" * 64)
+        previous = release("v1.0.0", target["asset"])
+        previous["published_at"] = "2026-12-13T12:00:00Z"
+        result, scans, _ = catalog.publish([target], {}, OfflineUpstream([latest, previous]))
+
+        def inspect(plan, reader):
+            newest = plan[3] == "b" * 64
+            return {"assetSha256": plan[3] if newest else previous_digest, "components": [], "binaries": [{
+                "path": "WeatherTweaks.dll", "declaresMod": True, "modName": "Weather Tweaks",
+                "modAuthor": "Test Publisher", "assembly": "WeatherTweaks" if newest else previous_assembly,
+                "assemblyVersion": "1.1.0.0" if newest else "1.0.0.0",
+                "modVersion": "1.2.0-alpha.1" if newest else previous_version,
+                "references": [], "requirements": [], "unsupportedRequirement": False,
+                "requiredMods": ["PreviewDependency" if newest else "StableDependency"],
+            }]}
+
+        cache = {}
+        with patch.object(package_metadata, "examine", side_effect=inspect) as examine:
+            package_metadata.enrich(result, {}, cache, None)
+            stats = catalog.resolve_inspected_channels(result, [target], scans, cache, object())
+        catalog.scope_release_metadata(result)
+        return result["mods"][0]["channels"], stats, examine.call_count
+
+    def test_fallback_uses_previous_verified_stable_and_its_own_dependencies(self):
+        channels, stats, inspections = self.resolve()
+        self.assertEqual({"verified": 1}, stats)
+        self.assertEqual(2, inspections)
+        self.assertEqual("1.0.0", channels["stable"]["version"])
+        self.assertEqual("1.1.0", channels["stable"]["stableFallbackFor"])
+        self.assertEqual(["StableDependency"], channels["stable"]["dependencies"])
+        self.assertEqual("1.2.0-alpha.1", channels["prerelease"]["version"])
+        self.assertIn("PreviewDependency", channels["prerelease"]["dependencies"])
+
+    def test_fallback_requires_the_same_mod_a_stable_version_and_the_expected_hash(self):
+        for arguments in ({"previous_assembly": "DifferentMod"}, {"previous_version": "1.0.0-beta"},
+                          {"previous_version": "0.9.0"}, {"previous_digest": "c" * 64}):
+            with self.subTest(arguments=arguments):
+                channels, stats, _ = self.resolve(**arguments)
+                self.assertIsNone(channels["stable"])
+                self.assertNotIn("verified", stats)
+                self.assertEqual("1.2.0-alpha.1", channels["prerelease"]["version"])
 
 
 class OfflineUpstream:
@@ -108,12 +158,17 @@ class CentralCatalogTests(unittest.TestCase):
         new = release("v2.0.0", "WeatherTweaks.zip", preview=True)
         generated, _, _ = catalog.publish([target], {}, OfflineUpstream([new, old]))
         channels = generated["mods"][0]["channels"]
-        channels["prerelease"]["packageMetadata"] = {"requiredMods": ["New Dependency", "Optional Addon"],
-                                                    "optionalMods": ["Optional Addon"]}
+        channels["prerelease"]["packageMetadata"] = {
+            "requiredMods": ["New Dependency", "Optional Addon"],
+            "optionalMods": ["Optional Addon"],
+            "assemblyReferenceVersions": {"New Dependency": "3.0.0.0", "Optional Addon": "4.0.0.0"}
+        }
         catalog.scope_release_metadata(generated)
         self.assertEqual(["Legacy Dependency"], channels["stable"]["dependencies"])
         self.assertEqual(["New Dependency"], channels["prerelease"]["dependencies"])
         self.assertEqual(["Optional Addon"], channels["prerelease"]["optionalDependencies"])
+        self.assertEqual({"New Dependency": "3.0.0.0"}, channels["prerelease"]["requiredAssemblyVersions"])
+        self.assertNotIn("requiredAssemblyVersions", channels["stable"])
 
     def test_game_variants_survive_repeated_publication(self):
         target = catalog.merge([], [mod()])[0]

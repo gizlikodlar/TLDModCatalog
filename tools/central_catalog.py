@@ -5,6 +5,7 @@ from email.utils import parsedate_to_datetime
 import json
 import os
 import re
+import subprocess
 import tempfile
 import time
 import uuid
@@ -618,7 +619,7 @@ def verified_choices(mod, releases, complete, repository_id=None):
     return {key: apply_package_size_policy(value) for key, value in selected.items()}, status
 
 
-def choose(mod, releases, complete, repository_id=None):
+def choose(mod, releases, complete, repository_id=None, *, allow_older_stable=False):
     if mod.get('verifiedPackages'):
         return verified_choices(mod, releases, complete, repository_id)
     chosen = {"stable": None, "prerelease": None}
@@ -690,7 +691,7 @@ def choose(mod, releases, complete, repository_id=None):
     preview = tag_parts(chosen["prerelease"]["releaseVersion"]) if chosen["prerelease"] else None
     seed_is_preview = ((mod.get("compatibility") or {}).get("beta") is True or
                        (seed and (not seed[2][1] or (preview and preview[2][0] == seed[2][0]))))
-    below_baseline = bool(stable and seed and stable[2] < seed[2] and not seed_is_preview)
+    below_baseline = bool(stable and seed and stable[2] < seed[2] and not seed_is_preview and not allow_older_stable)
     status = ("ambiguous_release" if ambiguous else "independent_version_requires_mapping" if mod["separateVersion"]
               else "version_order_conflict" if inconsistent_order else "catalog_baseline_unconfirmed" if below_baseline
               else "history_incomplete" if not complete else "matched" if any(chosen.values()) else "no_matching_release")
@@ -774,6 +775,69 @@ def reconcile_new_assets(catalog, registry, scans, cache, reader, previous=None)
     return inspected
 
 
+def resolve_inspected_channels(catalog, registry, scans, cache, reader, scope=None):
+    """Keep a proven prerelease out of stable and inspect the preceding release in its track."""
+    import package_metadata
+
+    mods = {mod["id"]: mod for mod in registry}
+    results = {}
+    for row in catalog["mods"]:
+        repository = row["repository"]
+        if scope and repository not in scope:
+            continue
+        channels = row.get("channels", {})
+        mislabeled = channels.get("stable")
+        if not mislabeled:
+            continue
+        declared = tag_parts((mislabeled.get("packageMetadata") or {}).get("declaredVersion"))
+        if not declared or declared[0] or declared[2][1]:
+            continue
+        label = mislabeled.get("version")
+        mislabeled["version"] = declared[1]
+        mislabeled["versionSource"] = "melonInfo"
+        mislabeled.pop("compatibility", None)
+        preview = channels.get("prerelease")
+        if not preview or declared[2] > (tag_parts(preview.get("version")) or ("", "", ()))[2]:
+            channels["prerelease"] = mislabeled
+        channels["stable"] = None
+
+        scan = scans.get(repository)
+        if (reader is None or row["status"] != "matched" or not scan or not scan[2] or
+                scan[0] != row.get("repositoryId") or not label):
+            continue
+        excluded = {mislabeled["tag"]}
+        for _ in range(3):
+            releases = [release for release in scan[1] if release.get("tag_name") not in excluded]
+            choices, status = choose(mods[row["id"]], releases, True, scan[0], allow_older_stable=True)
+            candidate = choices["stable"]
+            if (status != "matched" or not candidate or candidate.get("installationBlockers") or
+                    candidate["packageMembership"] not in {
+                        "singleReleaseAsset", "publisherDeclaredIndependent", "publisherDeclaredMembers"
+                    }):
+                break
+            try:
+                metadata = package_metadata.verify_stable_fallback(row, mislabeled, candidate, cache, reader)
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+                reason = str(error) if isinstance(error, package_metadata.Rejected) else type(error).__name__
+                results[reason] = results.get(reason, 0) + 1
+                break
+            actual = tag_parts(metadata.get("declaredVersion"))
+            expected = tag_parts(candidate.get("version"))
+            if not actual or actual[0] or not expected:
+                break
+            if not actual[2][1]:
+                excluded.add(candidate["tag"])
+                continue
+            if actual[2] != expected[2]:
+                break
+            candidate["packageMetadata"] = metadata
+            candidate["stableFallbackFor"] = label
+            channels["stable"] = candidate
+            results["verified"] = results.get("verified", 0) + 1
+            break
+    return results
+
+
 def scope_release_metadata(catalog, scope=None):
     """Attach dependencies to the release providing the matching evidence."""
     known = {}
@@ -793,16 +857,6 @@ def scope_release_metadata(catalog, scope=None):
         if scope and row["repository"] not in scope:
             continue
         channels = row.get("channels", {})
-        stable = channels.get("stable")
-        if stable:
-            declared = tag_parts((stable.get("packageMetadata") or {}).get("declaredVersion"))
-            if declared and not declared[0] and not declared[2][1]:
-                preview = channels.get("prerelease")
-                stable["version"] = declared[1]
-                stable["versionSource"] = "melonInfo"
-                if not preview or declared[2] > (tag_parts(preview.get("version")) or ("", "", ()))[2]:
-                    channels["prerelease"] = stable
-                channels["stable"] = None
         for release in channels.values():
             if not release:
                 continue
@@ -837,6 +891,13 @@ def scope_release_metadata(catalog, scope=None):
                         [*release.get("optionalDependencies", []), *metadata.get("optionalMods", [])]}
             release["dependencies"] = sorted((name for key, name in required.items() if key not in optional),
                                              key=str.casefold)
+            references = {name.casefold(): version for name, version in metadata.get("assemblyReferenceVersions", {}).items()}
+            assembly_requirements = {name: references[name.casefold()] for name in release["dependencies"]
+                                     if name.casefold() in references}
+            if assembly_requirements:
+                release["requiredAssemblyVersions"] = assembly_requirements
+            else:
+                release.pop("requiredAssemblyVersions", None)
             if optional:
                 release["optionalDependencies"] = sorted(optional.values(), key=str.casefold)
         row["installationStatus"] = installation_status(row, channels, row["status"])
@@ -1102,9 +1163,11 @@ def main():
             catalog, previous, metadata_cache, args.package_reader.resolve(), scope or None
         )
     rename_inspections = reconcile_new_assets(catalog, active, scanned, metadata_cache, args.package_reader, previous)
+    stable_fallbacks = resolve_inspected_channels(catalog, active, scanned, metadata_cache, args.package_reader, scope or None)
     scope_release_metadata(catalog, scope or None)
     if package_report is not None:
         package_report["assetChangeInspections"] = rename_inspections
+        package_report["stableFallbacks"] = stable_fallbacks
         write(metadata_cache_file, metadata_cache, limit=16 * 1024 * 1024)
     event = None
     if args.release_event_id is not None:

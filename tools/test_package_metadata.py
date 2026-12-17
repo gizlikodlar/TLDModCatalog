@@ -21,6 +21,7 @@ class PackageMetadataTests(unittest.TestCase):
     @staticmethod
     def inspect_result(reference="0.7.3.0", path="Mod/Mod.dll"):
         return {"assembly": "Mod", "modName": "Mod", "declaresMod": True, "path": path,
+                "assemblyVersion": "2.0.0.0",
                 "references": [reference], "requirements": [{"kind": "minimum", "version": "0.7.2"}],
                 "unsupportedRequirement": False}
 
@@ -34,6 +35,7 @@ class PackageMetadataTests(unittest.TestCase):
         self.assertEqual(reader.call_count, 1)
         release = catalog["mods"][0]["channels"]["stable"]
         self.assertEqual(release["packageMetadata"]["assemblyReference"], "0.7.3.0")
+        self.assertEqual(release["packageMetadata"]["assemblyVersion"], "2.0.0.0")
         self.assertEqual(release["compatibility"]["loader"], "0.7.2")
 
     def test_changed_asset_does_not_reuse_previous_metadata_if_download_fails(self):

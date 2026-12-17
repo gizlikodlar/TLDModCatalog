@@ -107,12 +107,16 @@ try
     Console.WriteLine(JsonSerializer.Serialize(new
     {
         assembly = metadata.GetString(assembly.Name),
+        assemblyVersion = assembly.Version.ToString(),
         declaresMod,
         modName,
         modVersion,
         modAuthor,
         references,
         assemblyReferences = assemblyReferences.Select(reference => metadata.GetString(reference.Name)).ToArray(),
+        assemblyReferenceVersions = assemblyReferences
+            .GroupBy(reference => metadata.GetString(reference.Name), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Max(reference => reference.Version).ToString()),
         requiredMods,
         optionalMods,
         requirements,
