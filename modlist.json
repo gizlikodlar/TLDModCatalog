@@ -116,9 +116,9 @@
       "name": "TldModManager",
       "displayName": "TLD Mod Manager",
       "author": "gizlikodlar",
-      "version": "1.4.1",
+      "version": "1.4.2",
       "modURL": "https://github.com/gizlikodlar/tldmodmanager",
-      "downloadURL": "https://github.com/gizlikodlar/tldmodmanager/releases/download/v1.4.1/TldModManager.dll",
+      "downloadURL": "https://github.com/gizlikodlar/tldmodmanager/releases/download/v1.4.2/TldModManager.dll",
       "description": "Browse and manage mods in The Long Dark. Updates through its verified self-update channel.",
       "categories": [
         "Utilities"
