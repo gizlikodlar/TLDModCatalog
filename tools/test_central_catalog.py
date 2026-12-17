@@ -37,6 +37,48 @@ class PackageSizePolicyTests(unittest.TestCase):
         self.assertIn("installationBlockers", catalog.apply_package_size_policy(release))
 
 
+class StandalonePredecessorTests(unittest.TestCase):
+    def check_transition(self, other_assembly=False, conflicting_hash=False, shared_track=False):
+        target = catalog.merge([], [mod()])[0]
+        old = release("v1.0.0", target["asset"])
+        old["assets"][0]["digest"] = "sha256:" + "a" * 64
+        new = release("v1.1.0", target["asset"])
+        new["id"] = 11
+        new["assets"][0].update(id=101, digest="sha256:" + "b" * 64)
+        new["published_at"] = "2026-12-15T12:00:00Z"
+        snapshot, scans, _ = catalog.publish([target], {}, OfflineUpstream([new, old]))
+        current = snapshot["mods"][0]["channels"]["stable"]
+        self.assertEqual("1.1.0", current["version"])
+        current["packageMetadata"] = {"assetSha256": "b" * 64, "assembly": "WeatherTweaks"}
+
+        def inspect(plan, reader):
+            previous = plan[3] == "a" * 64
+            return {"assetSha256": "c" * 64 if previous and conflicting_hash else plan[3], "components": [],
+                    "binaries": [{"declaresMod": True, "modName": target["name"],
+                                  "modAuthor": "WeatherTweaks" if previous else target["author"],
+                                  "assembly": "AnotherMod" if previous and other_assembly else "WeatherTweaks",
+                                  "modVersion": "1.0.0" if previous else "1.1.0"}]}
+
+        registry = [target, {**target, "id": "other"}] if shared_track else [target]
+        with patch.object(package_metadata, "examine", side_effect=inspect):
+            count = catalog.retain_standalone_predecessors(snapshot, registry, scans, {}, object(), None)
+        return count, current
+
+    def test_verified_same_asset_and_mod_can_record_an_older_author_string(self):
+        count, current = self.check_transition()
+        self.assertEqual(1, count)
+        evidence, = current["verifiedPredecessors"]
+        self.assertTrue(evidence["standaloneDll"])
+        self.assertEqual(("v1.0.0", "a" * 64), (evidence["tag"], evidence["sha256"]))
+
+    def test_other_assembly_wrong_hash_and_shared_track_are_refused(self):
+        for case in ("other_assembly", "conflicting_hash", "shared_track"):
+            with self.subTest(case=case):
+                count, current = self.check_transition(**{case: True})
+                self.assertEqual(0, count)
+                self.assertNotIn("verifiedPredecessors", current)
+
+
 class StableFallbackTests(unittest.TestCase):
     def resolve(self, previous_assembly="WeatherTweaks", previous_version="1.0.0", previous_digest="a" * 64):
         target = catalog.merge([], [mod(tag="v1.1.0", version="1.1.0")])[0]

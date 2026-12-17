@@ -803,6 +803,68 @@ def reconcile_new_assets(catalog, registry, scans, cache, reader, previous=None)
     return inspected
 
 
+def retain_standalone_predecessors(catalog, registry, scans, cache, reader, previous, scope=None):
+    """Carry a bounded, verified older DLL identity on its existing stable release track."""
+    if reader is None:
+        return 0
+    import package_metadata
+
+    tracks = {}
+    for mod in registry:
+        key = (mod["repository"], mod["tagPrefix"])
+        tracks[key] = tracks.get(key, 0) + 1
+    mods = {mod["id"]: mod for mod in registry}
+    previous_rows = {row["id"]: row for row in (previous or {}).get("mods", [])}
+    verified = attempts = 0
+    membership = {"singleReleaseAsset", "publisherDeclaredIndependent"}
+    for row in catalog["mods"]:
+        repository = row["repository"]
+        mod = mods[row["id"]]
+        scan = scans.get(repository)
+        current = row.get("channels", {}).get("stable")
+        prior_row = previous_rows.get(row["id"], {})
+        prior = (prior_row.get("channels") or {}).get("stable") or {}
+        if (scope and repository not in scope or row["status"] != "matched" or not current or
+                not scan or not scan[2] or scan[0] != row.get("repositoryId") or
+                tracks[(repository, mod["tagPrefix"])] != 1 or current.get("packageMembership") not in membership or
+                not current["asset"]["name"].casefold().endswith(".dll") or
+                current.get("installationBlockers") or not current.get("packageMetadata")):
+            continue
+        same_repository = prior_row.get("repositoryId") == scan[0] and prior_row.get("repository") == repository
+        if (same_repository and prior.get("tag") == current["tag"] and prior.get("releaseId") == current.get("releaseId") and
+                prior.get("identity") and
+                prior.get("asset") == current["asset"] and any(item.get("standaloneDll") for item in prior.get("verifiedPredecessors", []))):
+            current["verifiedPredecessors"] = prior["verifiedPredecessors"]
+            current["identity"] = prior["identity"]
+            continue
+        wanted = tag_parts(prior.get("version") if same_repository and prior.get("tag") != current["tag"] else mod.get("seedVersion"))
+        selected = tag_parts(current.get("version"))
+        if not wanted or not selected or not wanted[2][1] or wanted[2] >= selected[2]:
+            continue
+        candidates = [release for release in scan[1]
+                      if release.get("draft") is False and release.get("prerelease") is False and
+                      (parts := tag_parts(release.get("tag_name"))) and parts[0] == mod["tagPrefix"] and parts[2] == wanted[2]]
+        if len(candidates) != 1:
+            continue
+        choices, result = choose(mod, candidates, True, scan[0], allow_older_stable=True)
+        old = choices["stable"]
+        if result != "matched" or not old or old.get("packageMembership") not in membership or old.get("installationBlockers"):
+            continue
+        try:
+            attempts += 1
+            evidence = package_metadata.verify_standalone_predecessor(row, old, current, cache, reader, attempts <= 12)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            continue
+        existing = current.get("verifiedPredecessors", [])
+        inherited = prior.get("verifiedPredecessors", []) if same_repository and old["tag"] == prior.get("tag") and (
+            old.get("releaseId"), old["asset"].get("id"), old["asset"].get("sha256")) == (
+            prior.get("releaseId"), prior["asset"].get("id"), prior["asset"].get("sha256")) else []
+        records = {item["tag"]: item for item in [*inherited, *existing, evidence]}
+        current["verifiedPredecessors"] = [evidence, *(item for tag, item in records.items() if tag != evidence["tag"])][:16]
+        verified += 1
+    return verified
+
+
 def resolve_inspected_channels(catalog, registry, scans, cache, reader, scope=None):
     """Keep a proven prerelease out of stable and inspect the preceding release in its track."""
     import package_metadata
@@ -1192,10 +1254,13 @@ def main():
         )
     rename_inspections = reconcile_new_assets(catalog, active, scanned, metadata_cache, args.package_reader, previous)
     stable_fallbacks = resolve_inspected_channels(catalog, active, scanned, metadata_cache, args.package_reader, scope or None)
+    standalone_predecessors = retain_standalone_predecessors(catalog, active, scanned, metadata_cache,
+                                                            args.package_reader, previous, scope or None)
     scope_release_metadata(catalog, scope or None)
     if package_report is not None:
         package_report["assetChangeInspections"] = rename_inspections
         package_report["stableFallbacks"] = stable_fallbacks
+        package_report["standalonePredecessors"] = standalone_predecessors
         write(metadata_cache_file, metadata_cache, limit=16 * 1024 * 1024)
     event = None
     if args.release_event_id is not None:

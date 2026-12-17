@@ -308,6 +308,42 @@ def verify_asset_change(row, prior, candidate, cache, reader, allow_download):
     return True, reused
 
 
+def verify_standalone_predecessor(row, prior, candidate, cache, reader, allow_download):
+    previous_plan = asset_plan(row["repository"], prior)
+    current_plan = asset_plan(row["repository"], candidate)
+    old, new = prior["asset"], candidate["asset"]
+    if (not previous_plan[3] or not current_plan[3] or not prior.get("releaseId") or
+            not candidate.get("releaseId") or not old.get("id") or not new.get("id") or
+            prior["releaseId"] == candidate["releaseId"] or old["id"] == new["id"] or
+            old["name"].casefold() != new["name"].casefold() or not old["name"].casefold().endswith(".dll")):
+        raise Rejected("Standalone predecessor has no distinct published package identity.")
+
+    def inspect(release, plan):
+        verified, _ = inspect_pinned_asset(plan, cache, reader, allow_download)
+        binaries = verified.get("binaries", [])
+        if (verified["assetSha256"] != plan[3] or len(binaries) != 1 or not binaries[0]["declaresMod"] or
+                (binaries[0].get("modVersion") or "").lower().removeprefix("v") != release["version"]):
+            raise Rejected("Standalone release does not match the published bytes and version.")
+        return binaries[0]
+
+    after = inspect(candidate, current_plan)
+    before = inspect(prior, previous_plan)
+    name = normalized(after.get("modName"))
+    expected_author = ((candidate.get("identity") or {}).get("author") or row.get("author") or "").casefold()
+    publisher = {credit.strip() for credit in expected_author.split(",") if credit.strip()}
+    declared_author = {credit.strip() for credit in (after.get("modAuthor") or "").casefold().split(",") if credit.strip()}
+    if (not name or name != normalized(row["name"]) or name != normalized(before.get("modName")) or
+            not publisher or not publisher <= declared_author or not after.get("assembly") or
+            after["assembly"].casefold() != (before.get("assembly") or "").casefold()):
+        raise Rejected("Standalone predecessor does not declare the same mod and assembly.")
+
+    candidate["identity"] = {**(candidate.get("identity") or {}), "name": after["modName"],
+                             "author": after["modAuthor"], "assembly": after["assembly"]}
+    return {"name": old["name"], "tag": prior["tag"], "version": prior["version"],
+            "assetId": old["id"], "releaseId": prior["releaseId"], "size": old["size"],
+            "sha256": previous_plan[3], "standaloneDll": True}
+
+
 def verify_stable_fallback(row, preview, candidate, cache, reader):
     inspected = []
     for release in (preview, candidate):
