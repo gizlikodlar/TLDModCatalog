@@ -559,6 +559,7 @@ def verified_choices(mod, releases, complete, repository_id=None):
     names.update(record["asset"].casefold() for record in records)
     for channel in selected:
         choices = []
+        unresolved = []
         for release in releases:
             if release.get("draft") is not False:
                 continue
@@ -566,6 +567,9 @@ def verified_choices(mod, releases, complete, repository_id=None):
             if tag in excluded:
                 continue
             parsed = tag_parts(tag)
+            exact_review = any(record.get("membershipTag") == tag for record in records)
+            if parsed and parsed[0] != mod["tagPrefix"] and not exact_review:
+                continue
             preview = bool(is_preview(release) or (parsed and not parsed[2][1]))
             assets = [asset for raw in release.get("assets", [])
                       if (asset := release_asset(mod["repository"], tag, raw)) is not None]
@@ -589,17 +593,39 @@ def verified_choices(mod, releases, complete, repository_id=None):
                 specific = [item for item in evidence if item[1].get("membershipTag") == tag]
                 if specific:
                     evidence = specific
-            choices.append((release.get("published_at") or "", tag, release, evidence))
+            if len(evidence) != 1:
+                unresolved.append((parsed, release.get("published_at") or ""))
+                continue
+            source, record, members, game_variants = evidence[0]
+            version = tag_parts(record["version"])
+            if not version or version[0] or (channel == "stable" and not version[2][1]):
+                unresolved.append((None, release.get("published_at") or ""))
+                continue
+            choices.append((version[2], parsed, release, source, record, members, game_variants))
         if choices:
-            newest = max(item[0] for item in choices)
-            top = [item for item in choices if item[0] == newest]
-            if len(top) != 1 or len(top[0][3]) != 1:
+            highest = max(item[0] for item in choices)
+            top = [item for item in choices if item[0] == highest]
+            # An explicitly reviewed release tag can order builds of the same declared mod version.
+            # Different tag namespaces, aliases and indistinguishable tags do not break a tie.
+            if len(top) > 1 and all(item[1] and item[1][0] == mod["tagPrefix"] for item in top):
+                highest_tag = max(item[1][2] for item in top)
+                top = [item for item in top if item[1][2] == highest_tag]
+            if len(top) != 1:
                 pending.add(channel)
                 continue
-            _, tag, release, evidence = top[0]
-            asset, record, members, game_variants = evidence[0]
+            _, parsed, release, asset, record, members, game_variants = top[0]
+            published = release.get("published_at") or ""
+            # An unresolved newer release must still trigger review. Only compare its tag with
+            # the package version when the selected release establishes that convention.
+            tag_tracks_version = bool(parsed and parsed[2] == highest and not mod["separateVersion"])
+            if any((not date or not published or date >= published) and
+                   (not tag_tracks_version or not unknown or unknown[0] != mod["tagPrefix"] or unknown[2] >= highest)
+                   for unknown, date in unresolved):
+                pending.add(channel)
+                continue
+            tag = release["tag_name"]
             selected[channel] = {"releaseId": release.get("id"), "tag": tag,
-                                 "releaseVersion": tag_parts(tag)[1] if tag_parts(tag) else None,
+                                 "releaseVersion": parsed[1] if parsed else None,
                                  "version": record["version"], "versionSource": record["versionSource"],
                                  "publishedAt": release.get("published_at"), "asset": asset,
                                  "otherAssets": members, "packageMembership": record["packageMembership"] if record.get("membershipTag") or
@@ -614,6 +640,8 @@ def verified_choices(mod, releases, complete, repository_id=None):
                                  **({"archiveMembers": record["archiveMembers"]} if record.get("archiveMembers") else {}),
                                  **({"requiredAssembly": record["requiredAssembly"]}
                                     if record.get("requiredAssembly") else {})}
+        elif unresolved:
+            pending.add(channel)
     status = ("history_incomplete" if not complete else "asset_changed_requires_verification" if "stable" in pending or (pending and not selected["stable"])
               else "matched" if any(selected.values()) else "no_matching_release")
     return {key: apply_package_size_policy(value) for key, value in selected.items()}, status

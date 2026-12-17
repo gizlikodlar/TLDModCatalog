@@ -370,6 +370,50 @@ class CentralCatalogTests(unittest.TestCase):
         new["assets"][0]["digest"] = None
         self.assertIsNone(catalog.choose(target, [old, new], True)[0]["stable"])
 
+    def test_reviewed_packages_rank_by_verified_version_within_channel(self):
+        target = mod()
+        target["tagPrefix"] = "weather/"
+        versions = [("weather/2.1", "2.1.0", "a"), ("weather/1.9", "1.9.0", "b"),
+                    ("weather/3.0-rc.1", "3.0.0-rc.1", "c")]
+        releases = []
+        target["verifiedPackages"] = []
+        for index, (tag, version, digit) in enumerate(versions):
+            item = release(tag, target["asset"])
+            item["published_at"] = f"2026-12-{10 + index}T12:00:00Z"
+            item["assets"][0]["digest"] = "sha256:" + digit * 64
+            releases.append(item)
+            target["verifiedPackages"].append({
+                "asset": target["asset"], "membershipTag": tag, "sha256": digit * 64,
+                "version": version, "versionSource": "melonInfo", "identity": {"name": target["name"]},
+                "packageMembership": "singleReleaseAsset", "requiredAssembly": {"Toolbox": "2.1.0.0"},
+            })
+        unrelated = release("other/9.0", target["asset"])
+        unrelated["published_at"] = "2026-12-16T12:00:00Z"
+        releases.append(unrelated)
+        for history in (releases, list(reversed(releases))):
+            with self.subTest(history=history[0]["tag_name"]):
+                chosen, status = catalog.choose(target, history, True)
+                self.assertEqual("matched", status)
+                self.assertEqual("weather/2.1", chosen["stable"]["tag"])
+                self.assertEqual("weather/3.0-rc.1", chosen["prerelease"]["tag"])
+                self.assertEqual({"Toolbox": "2.1.0.0"}, chosen["stable"]["requiredAssembly"])
+
+    def test_unorderable_reviewed_packages_require_review(self):
+        target = mod()
+        target["verifiedPackages"] = [{
+            "asset": target["asset"], "sha256": "a" * 64, "version": "unknown",
+            "versionSource": "melonInfo", "identity": {"name": target["name"]},
+            "packageMembership": "singleReleaseAsset",
+        }]
+        first = release("Latest", target["asset"])
+        selected, status = catalog.choose(target, [first], True)
+        self.assertEqual("asset_changed_requires_verification", status)
+        self.assertIsNone(selected["stable"])
+        target["verifiedPackages"][0]["version"] = "1.0.0"
+        selected, status = catalog.choose(target, [first, release("Current", target["asset"])], True)
+        self.assertEqual("asset_changed_requires_verification", status)
+        self.assertIsNone(selected["stable"])
+
     def test_verified_members_and_prerelease_are_pinned(self):
         target = mod()
         target["verifiedPackages"] = [{
