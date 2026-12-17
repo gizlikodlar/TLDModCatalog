@@ -37,6 +37,48 @@ class PackageSizePolicyTests(unittest.TestCase):
         self.assertIn("installationBlockers", catalog.apply_package_size_policy(release))
 
 
+class StandalonePredecessorTests(unittest.TestCase):
+    def check_transition(self, other_assembly=False, conflicting_hash=False, shared_track=False):
+        target = catalog.merge([], [mod()])[0]
+        old = release("v1.0.0", target["asset"])
+        old["assets"][0]["digest"] = "sha256:" + "a" * 64
+        new = release("v1.1.0", target["asset"])
+        new["id"] = 11
+        new["assets"][0].update(id=101, digest="sha256:" + "b" * 64)
+        new["published_at"] = "2026-12-15T12:00:00Z"
+        snapshot, scans, _ = catalog.publish([target], {}, OfflineUpstream([new, old]))
+        current = snapshot["mods"][0]["channels"]["stable"]
+        self.assertEqual("1.1.0", current["version"])
+        current["packageMetadata"] = {"assetSha256": "b" * 64, "assembly": "WeatherTweaks"}
+
+        def inspect(plan, reader):
+            previous = plan[3] == "a" * 64
+            return {"assetSha256": "c" * 64 if previous and conflicting_hash else plan[3], "components": [],
+                    "binaries": [{"declaresMod": True, "modName": target["name"],
+                                  "modAuthor": "WeatherTweaks" if previous else target["author"],
+                                  "assembly": "AnotherMod" if previous and other_assembly else "WeatherTweaks",
+                                  "modVersion": "1.0.0" if previous else "1.1.0"}]}
+
+        registry = [target, {**target, "id": "other"}] if shared_track else [target]
+        with patch.object(package_metadata, "examine", side_effect=inspect):
+            count = catalog.retain_standalone_predecessors(snapshot, registry, scans, {}, object(), None)
+        return count, current
+
+    def test_verified_same_asset_and_mod_can_record_an_older_author_string(self):
+        count, current = self.check_transition()
+        self.assertEqual(1, count)
+        evidence, = current["verifiedPredecessors"]
+        self.assertTrue(evidence["standaloneDll"])
+        self.assertEqual(("v1.0.0", "a" * 64), (evidence["tag"], evidence["sha256"]))
+
+    def test_other_assembly_wrong_hash_and_shared_track_are_refused(self):
+        for case in ("other_assembly", "conflicting_hash", "shared_track"):
+            with self.subTest(case=case):
+                count, current = self.check_transition(**{case: True})
+                self.assertEqual(0, count)
+                self.assertNotIn("verifiedPredecessors", current)
+
+
 class StableFallbackTests(unittest.TestCase):
     def resolve(self, previous_assembly="WeatherTweaks", previous_version="1.0.0", previous_digest="a" * 64):
         target = catalog.merge([], [mod(tag="v1.1.0", version="1.1.0")])[0]
@@ -369,6 +411,50 @@ class CentralCatalogTests(unittest.TestCase):
         self.assertIsNone(chosen["stable"])
         new["assets"][0]["digest"] = None
         self.assertIsNone(catalog.choose(target, [old, new], True)[0]["stable"])
+
+    def test_reviewed_packages_rank_by_verified_version_within_channel(self):
+        target = mod()
+        target["tagPrefix"] = "weather/"
+        versions = [("weather/2.1", "2.1.0", "a"), ("weather/1.9", "1.9.0", "b"),
+                    ("weather/3.0-rc.1", "3.0.0-rc.1", "c")]
+        releases = []
+        target["verifiedPackages"] = []
+        for index, (tag, version, digit) in enumerate(versions):
+            item = release(tag, target["asset"])
+            item["published_at"] = f"2026-12-{10 + index}T12:00:00Z"
+            item["assets"][0]["digest"] = "sha256:" + digit * 64
+            releases.append(item)
+            target["verifiedPackages"].append({
+                "asset": target["asset"], "membershipTag": tag, "sha256": digit * 64,
+                "version": version, "versionSource": "melonInfo", "identity": {"name": target["name"]},
+                "packageMembership": "singleReleaseAsset", "requiredAssembly": {"Toolbox": "2.1.0.0"},
+            })
+        unrelated = release("other/9.0", target["asset"])
+        unrelated["published_at"] = "2026-12-16T12:00:00Z"
+        releases.append(unrelated)
+        for history in (releases, list(reversed(releases))):
+            with self.subTest(history=history[0]["tag_name"]):
+                chosen, status = catalog.choose(target, history, True)
+                self.assertEqual("matched", status)
+                self.assertEqual("weather/2.1", chosen["stable"]["tag"])
+                self.assertEqual("weather/3.0-rc.1", chosen["prerelease"]["tag"])
+                self.assertEqual({"Toolbox": "2.1.0.0"}, chosen["stable"]["requiredAssembly"])
+
+    def test_unorderable_reviewed_packages_require_review(self):
+        target = mod()
+        target["verifiedPackages"] = [{
+            "asset": target["asset"], "sha256": "a" * 64, "version": "unknown",
+            "versionSource": "melonInfo", "identity": {"name": target["name"]},
+            "packageMembership": "singleReleaseAsset",
+        }]
+        first = release("Latest", target["asset"])
+        selected, status = catalog.choose(target, [first], True)
+        self.assertEqual("asset_changed_requires_verification", status)
+        self.assertIsNone(selected["stable"])
+        target["verifiedPackages"][0]["version"] = "1.0.0"
+        selected, status = catalog.choose(target, [first, release("Current", target["asset"])], True)
+        self.assertEqual("asset_changed_requires_verification", status)
+        self.assertIsNone(selected["stable"])
 
     def test_verified_members_and_prerelease_are_pinned(self):
         target = mod()

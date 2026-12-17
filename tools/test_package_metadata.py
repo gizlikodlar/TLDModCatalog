@@ -49,6 +49,22 @@ class PackageMetadataTests(unittest.TestCase):
             metadata.enrich(new, old, {}, Path("unused"))
         self.assertNotIn("packageMetadata", new["mods"][0]["channels"]["stable"])
 
+    def test_component_members_are_backfilled_from_verified_cache(self):
+        digest = "a" * 64
+        old, cache = self.snapshot(digest), {}
+        inspected = {"assetSha256": digest, "binaries": [self.inspect_result()],
+                     "members": ["Mod/Content.modcomponent", "Mod/Rarity.json"]}
+        with patch.object(metadata, "examine", return_value=inspected) as reader:
+            metadata.enrich(old, {}, cache, Path("unused"))
+            old_release = old["mods"][0]["channels"]["stable"]
+            del old_release["packageMetadata"]["componentMembers"]
+            updated = self.snapshot(digest)
+            metadata.enrich(updated, old, cache, Path("unused"))
+        self.assertEqual(reader.call_count, 1)
+        result = updated["mods"][0]["channels"]["stable"]["packageMetadata"]
+        self.assertEqual(result["componentMembers"], ["Mod/Content.modcomponent"])
+        self.assertEqual(result["assetSha256"], digest)
+
     def test_variant_consensus_requires_identical_evidence(self):
         row = self.snapshot("a" * 64)["mods"][0]
         asset = {"assetSha256": "a" * 64, "binaries":
