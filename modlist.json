@@ -8,9 +8,9 @@
       "name": "BearClawKnifeMooseHideWrap",
       "displayName": "Bear Claw Knife \u0026 Moose Hide Wrap",
       "author": "gizlikodlar",
-      "version": "0.9.30",
+      "version": "1.0.0",
       "modURL": "https://github.com/gizlikodlar/bearclawknifemoosehidewrap",
-      "downloadURL": "https://github.com/gizlikodlar/bearclawknifemoosehidewrap/releases/download/v0.9.30/BearClawKnifeMooseHideWrap.dll",
+      "downloadURL": "https://github.com/gizlikodlar/bearclawknifemoosehidewrap/releases/download/v1.0.0/BearClawKnifeMooseHideWrap.dll",
       "description": "Craft bear-claw tools and a moose-hide hood.",
       "categories": [
         "Crafting"
@@ -21,8 +21,7 @@
         "working": true
       },
       "testedon": {
-        "tldversion": "2.61",
-        "mlversion": "0.7.2"
+        "tldversion": "2.61"
       }
     },
     {
