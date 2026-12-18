@@ -1,1 +1,149 @@
-{"schemaVersion":1,"mods":[{"name":"Bear Claw Knife & Moose Hide Wrap","author":"gizlikodlar","repository":"https://github.com/gizlikodlar/BearClawKnifeMooseHideWrap","asset":"BearClawKnifeMooseHideWrap.dll","version":"1.0.0","description":"Craft bear-claw tools and a moose-hide hood.","category":"Crafting","dependencies":[],"testedGame":"2.61","testedVersion":"1.0.0","testedStatus":"Working"},{"name":"Selecting Bad","author":"gizlikodlar","repository":"https://github.com/gizlikodlar/SelectingBad","asset":"SelectingBad.dll","version":"1.1.0","description":"Customize which options appear in supported game selection screens.","category":"Quality of Life","dependencies":[],"testedGame":"2.61","testedVersion":"1.1.0","testedLoader":"0.7.2","testedStatus":"Working"},{"name":"Smart Fire Starting","author":"gizlikodlar","repository":"https://github.com/gizlikodlar/SmartFireStarting","asset":"SmartFireStarting.dll","version":"1.1.2","description":"Choose preferred materials when opening the fire-starting panel.","category":"Quality of Life","dependencies":[],"testedGame":"2.61","testedVersion":"1.1.2","testedLoader":"0.7.2","compatibilityHistory":[{"version":"1.1.2","game":"2.61","loader":"0.7.2","status":"Working"}],"testedStatus":"Working"},{"name":"Smart Radial Menu","author":"gizlikodlar","repository":"https://github.com/gizlikodlar/SmartRadialMenu","asset":"SmartRadialMenu.dll","version":"1.0.2","description":"Customize the radial menu and access items from it.","category":"Quality of Life","dependencies":[],"testedGame":"2.61","testedVersion":"1.0.2","testedLoader":"0.7.2","testedStatus":"Working"},{"name":"TLD Mod Manager","author":"gizlikodlar","repository":"https://github.com/gizlikodlar/TLDModManager","asset":"TldModManager.dll","version":"1.4.6","description":"Browse and manage mods in The Long Dark. Updates through its verified self-update channel.","category":"Utilities","dependencies":[],"testedGame":"2.61","testedVersion":"1.4.5","testedStatus":"Not Tested","compatibilityHistory":[{"version":"1.2.1","game":"2.61","loader":"0.7.2","status":"Working"},{"version":"1.3.0","game":"2.61","loader":"0.7.2","status":"Working"},{"version":"1.3.1","game":"2.61","loader":"0.7.2","status":"Working"},{"version":"1.3.2","game":"2.61","loader":"0.7.2","status":"Working"},{"version":"1.4.3","game":"2.61","loader":null,"status":"Working"},{"version":"1.4.4","game":"2.61","loader":"0.7.2","status":"Not Tested"},{"version":"1.4.5","game":"2.61","loader":"0.7.2","status":"Not Tested"}],"testedLoader":"0.7.2"}],"prereleaseMods":[{"id":"9ed3aa03-8d07-555c-a3db-4540c5325d84","name":"Smart Fire Test Kit","author":"gizlikodlar","repository":"https://github.com/gizlikodlar/smartfirestarting","asset":"SmartFireTestKit.dll","tag":"testkit-v1.0.0","version":"1.0.0","sha256":"7ad3d48297e80d74d1d3615281bf048e562566de507107df493ed5b1eed1357c","dependencies":[],"testedVersion":"1.0.0","testedGame":"2.61","testedStatus":"Working","testedLoader":"0.7.2"}]}
+{
+  "schemaVersion": 1,
+  "mods": [
+    {
+      "name": "Bear Claw Knife & Moose Hide Wrap",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/BearClawKnifeMooseHideWrap",
+      "asset": "BearClawKnifeMooseHideWrap.dll",
+      "version": "1.0.0",
+      "description": "Craft bear-claw tools and a moose-hide hood.",
+      "category": "Crafting",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "1.0.0",
+      "testedStatus": "Working"
+    },
+    {
+      "name": "Selecting Bad",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/SelectingBad",
+      "asset": "SelectingBad.dll",
+      "version": "1.1.0",
+      "description": "Customize which options appear in supported game selection screens.",
+      "category": "Quality of Life",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "1.1.0",
+      "testedLoader": "0.7.2",
+      "testedStatus": "Working"
+    },
+    {
+      "name": "Smart Fire Starting",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/SmartFireStarting",
+      "asset": "SmartFireStarting.dll",
+      "version": "1.1.2",
+      "description": "Choose preferred materials when opening the fire-starting panel.",
+      "category": "Quality of Life",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "1.1.2",
+      "testedLoader": "0.7.2",
+      "compatibilityHistory": [
+        {
+          "version": "1.1.2",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Working"
+        }
+      ],
+      "testedStatus": "Working"
+    },
+    {
+      "name": "Smart Radial Menu",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/SmartRadialMenu",
+      "asset": "SmartRadialMenu.dll",
+      "version": "1.0.2",
+      "description": "Customize the radial menu and access items from it.",
+      "category": "Quality of Life",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "1.0.2",
+      "testedLoader": "0.7.2",
+      "testedStatus": "Working"
+    },
+    {
+      "name": "TLD Mod Manager",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/TLDModManager",
+      "asset": "TldModManager.dll",
+      "version": "1.4.6",
+      "description": "Browse and manage mods in The Long Dark. Updates through its verified self-update channel.",
+      "category": "Utilities",
+      "dependencies": [],
+      "testedGame": "2.61",
+      "testedVersion": "1.4.6",
+      "testedStatus": "Not Tested",
+      "compatibilityHistory": [
+        {
+          "version": "1.2.1",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Working"
+        },
+        {
+          "version": "1.3.0",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Working"
+        },
+        {
+          "version": "1.3.1",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Working"
+        },
+        {
+          "version": "1.3.2",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Working"
+        },
+        {
+          "version": "1.4.3",
+          "game": "2.61",
+          "loader": null,
+          "status": "Working"
+        },
+        {
+          "version": "1.4.4",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Not Tested"
+        },
+        {
+          "version": "1.4.5",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Not Tested"
+        },
+        {
+          "version": "1.4.6",
+          "game": "2.61",
+          "loader": "0.7.2",
+          "status": "Not Tested"
+        }
+      ],
+      "testedLoader": "0.7.2"
+    }
+  ],
+  "prereleaseMods": [
+    {
+      "id": "9ed3aa03-8d07-555c-a3db-4540c5325d84",
+      "name": "Smart Fire Test Kit",
+      "author": "gizlikodlar",
+      "repository": "https://github.com/gizlikodlar/smartfirestarting",
+      "asset": "SmartFireTestKit.dll",
+      "tag": "testkit-v1.0.0",
+      "version": "1.0.0",
+      "sha256": "7ad3d48297e80d74d1d3615281bf048e562566de507107df493ed5b1eed1357c",
+      "dependencies": [],
+      "testedVersion": "1.0.0",
+      "testedGame": "2.61",
+      "testedStatus": "Working",
+      "testedLoader": "0.7.2"
+    }
+  ]
+}
