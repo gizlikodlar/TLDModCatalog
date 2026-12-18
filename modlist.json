@@ -93,9 +93,9 @@
       "name": "SmartRadialMenu",
       "displayName": "Smart Radial Menu",
       "author": "gizlikodlar",
-      "version": "1.0.2",
+      "version": "1.1.0",
       "modURL": "https://github.com/gizlikodlar/smartradialmenu",
-      "downloadURL": "https://github.com/gizlikodlar/smartradialmenu/releases/download/v1.0.2/SmartRadialMenu.dll",
+      "downloadURL": "https://github.com/gizlikodlar/smartradialmenu/releases/download/v1.1.0/SmartRadialMenu.dll",
       "description": "Customize the radial menu and access items from it.",
       "categories": [
         "Quality of Life"
@@ -106,8 +106,7 @@
         "working": true
       },
       "testedon": {
-        "tldversion": "2.61",
-        "mlversion": "0.7.2"
+        "tldversion": "2.61"
       }
     },
     {
